@@ -1,0 +1,767 @@
+"use client";
+
+import { FormEvent, useEffect, useRef, useState } from "react";
+import { getSupabase } from "@/lib/supabase";
+
+type Message = { id: string; match_id?: string; room_id?: string; sender_id: string; body: string; created_at: string };
+type Match = { id: string; user_a: string; user_b: string; status: string };
+type Room = { room_id: string; room_code: string; room_name: string };
+type Presence = { user_id: string; anon_name: string; last_seen: string };
+type VoiceSignal = { id: string; chat_key: string; sender_id: string; target_id: string; signal_type: string; payload: any };
+
+export default function Home() {
+  const [userId, setUserId] = useState("");
+  const [mode, setMode] = useState<"random" | "private">("random");
+  const [match, setMatch] = useState<Match | null>(null);
+  const [room, setRoom] = useState<Room | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [draft, setDraft] = useState("");
+  const [status, setStatus] = useState("Ready when you are.");
+  const [busy, setBusy] = useState(false);
+  const [connected, setConnected] = useState(false);
+  const [roomName, setRoomName] = useState("");
+  const [roomPassword, setRoomPassword] = useState("");
+  const [roomCode, setRoomCode] = useState("");
+  const [joinPassword, setJoinPassword] = useState("");
+  const [presenceList, setPresenceList] = useState<Presence[]>([]);
+  const [displayName, setDisplayName] = useState("");
+  const [nameDraft, setNameDraft] = useState("");
+  const [nameStatus, setNameStatus] = useState("");
+  const bottomRef = useRef<HTMLDivElement>(null);
+  const recorderRef = useRef<MediaRecorder | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const peerRef = useRef<RTCPeerConnection | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null);
+  const remoteAudioRef = useRef<HTMLAudioElement>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const [recording, setRecording] = useState(false);
+  const [voiceUrls, setVoiceUrls] = useState<Record<string, string>>({});
+  const [callState, setCallState] = useState<"idle" | "calling" | "ringing" | "connected">("idle");
+  const [incomingOffer, setIncomingOffer] = useState<VoiceSignal | null>(null);
+  const [callPeerName, setCallPeerName] = useState("");
+  const [micMuted, setMicMuted] = useState(false);
+  const [speakerOn, setSpeakerOn] = useState(true);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const callStartedAtRef = useRef<number | null>(null);
+  const supabase = getSupabase();
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      let id = session?.user.id;
+      if (!id) {
+        const { data, error } = await supabase.auth.signInAnonymously();
+        if (error) { setStatus("Could not start an anonymous session. Check Supabase setup."); return; }
+        id = data.user?.id;
+      }
+      if (alive && id) setUserId(id);
+    })();
+    return () => { alive = false; };
+  }, [supabase]);
+
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+
+  // Load the saved display name for this anonymous account.
+  useEffect(() => {
+    if (!userId) return;
+    let active = true;
+    (async () => {
+      const { data } = await supabase.from("user_presence").select("anon_name").eq("user_id", userId).maybeSingle();
+      const savedName = data?.anon_name || `Guest-${userId.slice(0, 4).toUpperCase()}`;
+      if (active) { setDisplayName(savedName); setNameDraft(savedName); }
+    })();
+    return () => { active = false; };
+  }, [userId, supabase]);
+
+  // Save the chosen name and refresh the public presence list every 30 seconds.
+  useEffect(() => {
+    if (!userId || !displayName) return;
+    let active = true;
+    const updatePresence = async () => {
+      await supabase.from("user_presence").upsert({
+        user_id: userId, anon_name: displayName, last_seen: new Date().toISOString()
+      }, { onConflict: "user_id" });
+      const { data } = await supabase.from("user_presence")
+        .select("user_id, anon_name, last_seen")
+        .order("last_seen", { ascending: false })
+        .limit(30);
+      if (active && data) setPresenceList(data as Presence[]);
+    };
+    void updatePresence();
+    const timer = window.setInterval(() => { void updatePresence(); }, 30000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [userId, displayName, supabase]);
+
+  async function saveDisplayName(e: FormEvent) {
+    e.preventDefault();
+    const clean = nameDraft.trim().replace(/\s+/g, " ");
+    if (!clean || clean.length > 24) {
+      setNameStatus("Name must be 1–24 characters.");
+      return;
+    }
+    if (!userId) {
+      setNameStatus("Please wait: your anonymous session is still starting.");
+      return;
+    }
+
+    setNameStatus("Saving name…");
+    const { error } = await supabase.from("user_presence").upsert({
+      user_id: userId,
+      anon_name: clean,
+      last_seen: new Date().toISOString(),
+    }, { onConflict: "user_id" });
+
+    if (error) {
+      console.error("Could not save chat name:", error);
+      setNameStatus(`Could not save name: ${error.message}. Check that supabase/schema.sql was run.`);
+      return;
+    }
+
+    setDisplayName(clean);
+    setNameDraft(clean);
+    setNameStatus("Name saved successfully!");
+    const { data } = await supabase
+      .from("user_presence")
+      .select("user_id, anon_name, last_seen")
+      .order("last_seen", { ascending: false })
+      .limit(30);
+    if (data) setPresenceList(data as Presence[]);
+  }
+
+
+  useEffect(() => {
+    if (!match) return;
+    const channel = supabase.channel(`match-${match.id}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: `match_id=eq.${match.id}` },
+        (payload) => {
+          const incoming = payload.new as Message;
+          setMessages((prev) => prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]);
+        }).subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [match?.id, supabase]);
+
+  useEffect(() => {
+    if (!room) return;
+    const channel = supabase.channel(`private-room-${room.room_id}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "room_messages", filter: `room_id=eq.${room.room_id}` },
+        (payload) => {
+          const incoming = payload.new as Message;
+          setMessages((prev) => prev.some((m) => m.id === incoming.id) ? prev : [...prev, incoming]);
+        }).subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [room?.room_id, supabase]);
+
+  const chatKey = match ? `match:${match.id}` : room ? `room:${room.room_id}` : "";
+
+  function closeVoiceCall() {
+    peerRef.current?.close();
+    peerRef.current = null;
+    pendingIceRef.current = [];
+    localStreamRef.current?.getTracks().forEach(track => track.stop());
+    localStreamRef.current = null;
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    setCallState("idle");
+    setMicMuted(false);
+    setCallSeconds(0);
+    callStartedAtRef.current = null;
+    setIncomingOffer(null);
+    setCallPeerName("");
+  }
+
+  async function getVoiceTargets() {
+    if (match) return [match.user_a === userId ? match.user_b : match.user_a];
+    if (room) {
+      const { data } = await supabase.from("private_room_members").select("user_id").eq("room_id", room.room_id).neq("user_id", userId).limit(1);
+      return (data || []).map((row: any) => row.user_id as string);
+    }
+    return [];
+  }
+
+  async function sendVoiceSignal(targetId: string, signalType: string, payload: any = {}) {
+    if (!chatKey || !userId) return;
+    const { error } = await supabase.from("voice_signals").insert({
+      chat_key: chatKey, sender_id: userId, target_id: targetId, signal_type: signalType, payload
+    });
+    if (error) setStatus(`Voice connection error: ${error.message}`);
+  }
+
+  async function makePeerConnection(targetId: string) {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: "stun:stun.l.google.com:19302" }] });
+    peerRef.current = pc;
+    pc.onicecandidate = event => { if (event.candidate) void sendVoiceSignal(targetId, "ice", event.candidate.toJSON()); };
+    pc.ontrack = event => { if (remoteAudioRef.current) remoteAudioRef.current.srcObject = event.streams[0]; };
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === "connected") { setCallState("connected"); if (!callStartedAtRef.current) callStartedAtRef.current = Date.now(); }
+      if (["failed", "disconnected", "closed"].includes(pc.connectionState)) closeVoiceCall();
+    };
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    localStreamRef.current = stream;
+    stream.getTracks().forEach(track => pc.addTrack(track, stream));
+    return pc;
+  }
+
+  async function startVoiceCall() {
+    if (!chatKey || callState !== "idle") return;
+    try {
+      const targets = await getVoiceTargets();
+      const target = targets[0];
+      if (!target) { setStatus("No other room member is available for a call."); return; }
+      const person = presenceList.find(p => p.user_id === target);
+      setCallPeerName(person?.anon_name || "CHAT MEMBER");
+      setCallState("calling");
+      const pc = await makePeerConnection(target);
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      await sendVoiceSignal(target, "offer", offer);
+      setStatus("Calling… keep this chat open.");
+    } catch (error) {
+      closeVoiceCall();
+      setStatus(error instanceof Error ? error.message : "Microphone access failed. Allow microphone permission.");
+    }
+  }
+
+  async function acceptVoiceCall() {
+    if (!incomingOffer) return;
+    try {
+      const offerSignal = incomingOffer;
+      const pc = await makePeerConnection(offerSignal.sender_id);
+      await pc.setRemoteDescription(new RTCSessionDescription(offerSignal.payload));
+      for (const candidate of pendingIceRef.current.splice(0)) {
+        try { await pc.addIceCandidate(new RTCIceCandidate(candidate)); } catch { /* stale ICE candidate */ }
+      }
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      await sendVoiceSignal(offerSignal.sender_id, "answer", answer);
+      setCallPeerName(presenceList.find(p => p.user_id === offerSignal.sender_id)?.anon_name || "CHAT MEMBER");
+      setIncomingOffer(null);
+      setCallState("connected");
+      callStartedAtRef.current = Date.now();
+    } catch (error) {
+      closeVoiceCall();
+      setStatus(error instanceof Error ? error.message : "Could not accept the call.");
+    }
+  }
+
+  function toggleMicrophone() {
+    const next = !micMuted;
+    localStreamRef.current?.getAudioTracks().forEach(track => { track.enabled = !next; });
+    setMicMuted(next);
+  }
+
+  function toggleSpeaker() {
+    const next = !speakerOn;
+    setSpeakerOn(next);
+    // Browsers do not expose a universal Android earpiece/loudspeaker switch.
+    // Keep remote audio at normal playback volume; the phone/browser controls its route.
+    if (remoteAudioRef.current) remoteAudioRef.current.volume = next ? 1 : 0.7;
+  }
+
+  useEffect(() => {
+    if (callState !== "connected" || !callStartedAtRef.current) return;
+    const update = () => setCallSeconds(Math.floor((Date.now() - (callStartedAtRef.current || Date.now())) / 1000));
+    update();
+    const timer = window.setInterval(update, 1000);
+    return () => window.clearInterval(timer);
+  }, [callState]);
+
+  function formatCallTime(total: number) {
+    const mins = Math.floor(total / 60).toString().padStart(2, "0");
+    const secs = (total % 60).toString().padStart(2, "0");
+    return `${mins}:${secs}`;
+  }
+
+  async function hangUp() {
+    const targets = await getVoiceTargets();
+    if (targets[0]) await sendVoiceSignal(targets[0], "hangup", {});
+    closeVoiceCall();
+  }
+
+  async function startRecording() {
+    if (!chatKey || recording) return;
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"].find(type => MediaRecorder.isTypeSupported(type));
+      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+      recorderRef.current = recorder;
+      recordedChunksRef.current = [];
+      recorder.ondataavailable = event => { if (event.data.size) recordedChunksRef.current.push(event.data); };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(track => track.stop());
+        const blob = new Blob(recordedChunksRef.current, { type: recorder.mimeType || "audio/webm" });
+        if (!blob.size) return;
+        if (blob.size > 8 * 1024 * 1024) { setStatus("Voice message is too large (8 MB max)."); return; }
+        const conversationId = chatKey.split(":")[1];
+        const extension = blob.type.includes("mp4") ? "mp4" : blob.type.includes("ogg") ? "ogg" : "webm";
+        const path = `${conversationId}/${userId}-${Date.now()}.${extension}`;
+        const contentType = blob.type.split(";")[0] || "audio/webm";
+        const { error: uploadError } = await supabase.storage.from("voice-messages").upload(path, blob, { contentType, upsert: false });
+        if (uploadError) { setStatus(`Voice upload failed: ${uploadError.message}`); return; }
+        const body = `__VOICE__:${path}`;
+        const query = room
+          ? supabase.from("room_messages").insert({ room_id: room.room_id, sender_id: userId, body })
+          : supabase.from("messages").insert({ match_id: match!.id, sender_id: userId, body });
+        const { error } = await query;
+        if (error) setStatus("Voice message could not be sent.");
+      };
+      recorder.start();
+      setRecording(true);
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "Allow microphone access to record a voice message.");
+    }
+  }
+
+  function stopRecording() {
+    if (recorderRef.current && recorderRef.current.state !== "inactive") recorderRef.current.stop();
+    setRecording(false);
+  }
+
+  // Resolve private voice-message files into short-lived playback URLs.
+  useEffect(() => {
+    const pending = messages.filter(m => m.body.startsWith("__VOICE__:") && !voiceUrls[m.id]);
+    if (!pending.length) return;
+    let active = true;
+    (async () => {
+      const entries = await Promise.all(pending.map(async m => {
+        const path = m.body.slice("__VOICE__:".length);
+        const { data } = await supabase.storage.from("voice-messages").createSignedUrl(path, 60 * 60);
+        return data?.signedUrl ? [m.id, data.signedUrl] as const : null;
+      }));
+      if (active) setVoiceUrls(prev => ({ ...prev, ...Object.fromEntries(entries.filter(Boolean) as [string, string][]) }));
+    })();
+    return () => { active = false; };
+  }, [messages, voiceUrls, supabase]);
+
+  // Listen for WebRTC call setup, answers, and ICE candidates addressed to this user.
+  useEffect(() => {
+    if (!chatKey || !userId) return;
+    const channel = supabase.channel(`voice-${chatKey}-${userId}`)
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "voice_signals", filter: `target_id=eq.${userId}` }, async payload => {
+        const signal = payload.new as VoiceSignal;
+        if (signal.chat_key !== chatKey) return;
+        if (signal.signal_type === "offer") {
+          if (callState === "idle") setIncomingOffer(signal);
+        } else if (signal.signal_type === "answer" && peerRef.current) {
+          await peerRef.current.setRemoteDescription(new RTCSessionDescription(signal.payload));
+          for (const candidate of pendingIceRef.current.splice(0)) {
+            try { await peerRef.current.addIceCandidate(new RTCIceCandidate(candidate)); } catch { /* stale ICE candidate */ }
+          }
+        } else if (signal.signal_type === "ice" && signal.payload) {
+          if (peerRef.current?.remoteDescription) {
+            try { await peerRef.current.addIceCandidate(new RTCIceCandidate(signal.payload)); } catch { /* stale ICE candidate */ }
+          } else pendingIceRef.current.push(signal.payload as RTCIceCandidateInit);
+        } else if (signal.signal_type === "hangup") {
+          closeVoiceCall();
+        }
+      }).subscribe();
+    return () => { void supabase.removeChannel(channel); };
+  }, [chatKey, userId, supabase, callState]);
+
+  useEffect(() => () => closeVoiceCall(), []);
+
+  async function findPartner() {
+    if (!userId || busy) return;
+    setBusy(true); setConnected(false); setMatch(null); setRoom(null); setMessages([]);
+    setStatus("Finding someone...");
+    try {
+      const { data, error } = await supabase.rpc("find_stranger");
+      if (error) throw error;
+      const found = data as Match | null;
+      if (found?.id) {
+        setMatch(found); setConnected(true); setStatus("You're connected. Say hello!");
+        const { data: oldMessages } = await supabase.from("messages").select("*").eq("match_id", found.id).order("created_at");
+        if (oldMessages) setMessages(oldMessages as Message[]);
+      } else {
+        setStatus("You're in the queue. Keep this tab open while we find a match.");
+        let attempts = 0;
+        const timer = window.setInterval(async () => {
+          attempts++;
+          const { data: result } = await supabase.rpc("get_my_active_match");
+          if (result && (result as Match).id) {
+            window.clearInterval(timer);
+            const m = result as Match;
+            setMatch(m); setConnected(true); setStatus("You're connected. Say hello!");
+            const { data: oldMessages } = await supabase.from("messages").select("*").eq("match_id", m.id).order("created_at");
+            if (oldMessages) setMessages(oldMessages as Message[]);
+            setBusy(false);
+          } else if (attempts >= 60) {
+            window.clearInterval(timer); setStatus("No match yet. Try again in a moment."); setBusy(false);
+          }
+        }, 2000);
+        return;
+      }
+    } catch (e) { setStatus(e instanceof Error ? e.message : "Something went wrong."); }
+    setBusy(false);
+  }
+
+  async function ensureRoomSession() {
+    let { data: { session }, error } = await supabase.auth.getSession();
+    if (error) throw new Error(`Could not read login session: ${error.message}`);
+
+    if (!session) {
+      const result = await supabase.auth.signInAnonymously();
+      if (result.error) throw new Error(`Anonymous sign-in failed: ${result.error.message}`);
+      session = result.data.session;
+    }
+
+    if (!session?.access_token || !session.user?.id) {
+      throw new Error("No active login session. Refresh the page and try again.");
+    }
+
+    // Keep the page's user ID in sync with the authenticated Supabase user.
+    setUserId(session.user.id);
+    return session;
+  }
+
+  async function createRoom(e: FormEvent) {
+    e.preventDefault();
+    if (!roomName.trim() || roomPassword.length < 4) {
+      setStatus("Enter a room name and a password with at least 4 characters.");
+      return;
+    }
+
+    setBusy(true);
+    setStatus("Checking login session...");
+    try {
+      await ensureRoomSession();
+      setStatus("Creating your private room...");
+
+      const { data, error } = await supabase.rpc("create_private_room", {
+        p_room_name: roomName.trim(),
+        p_password: roomPassword,
+      });
+      if (error) throw new Error(`Create room failed (${error.code || "Supabase"}): ${error.message}${error.details ? ` — ${error.details}` : ""}${error.hint ? ` Hint: ${error.hint}` : ""}`);
+
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.room_id) throw new Error("Room was not created: Supabase returned no room ID.");
+
+      const newRoom: Room = {
+        room_id: result.room_id,
+        room_code: result.room_code,
+        room_name: result.room_name,
+      };
+      setRoom(newRoom);
+      setMatch(null);
+      setMessages([]);
+      setConnected(true);
+      setStatus(`Room created! Your room code is ${newRoom.room_code}. Share it with your friend.`);
+
+      const { data: oldMessages, error: messagesError } = await supabase
+        .from("room_messages")
+        .select("*")
+        .eq("room_id", newRoom.room_id)
+        .order("created_at");
+      if (messagesError) setStatus(`Room created, but messages could not load: ${messagesError.message}`);
+      else if (oldMessages) setMessages(oldMessages as Message[]);
+    } catch (error) {
+      console.error("Create private room error:", error);
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function joinRoom(e: FormEvent) {
+    e.preventDefault();
+    if (!roomCode.trim() || !joinPassword) {
+      setStatus("Enter both room code and password.");
+      return;
+    }
+
+    setBusy(true);
+    setStatus("Checking login session...");
+    try {
+      await ensureRoomSession();
+      setStatus("Checking room code and password...");
+
+      const { data, error } = await supabase.rpc("join_private_room", {
+        p_room_code: roomCode.trim().toUpperCase(),
+        p_password: joinPassword,
+      });
+      if (error) throw new Error(`Join room failed (${error.code || "Supabase"}): ${error.message}${error.details ? ` — ${error.details}` : ""}${error.hint ? ` Hint: ${error.hint}` : ""}`);
+
+      const result = Array.isArray(data) ? data[0] : data;
+      if (!result?.room_id) throw new Error("Room not found or password is incorrect.");
+
+      const joined: Room = {
+        room_id: result.room_id,
+        room_code: result.room_code,
+        room_name: result.room_name,
+      };
+      setRoom(joined);
+      setMatch(null);
+      setMessages([]);
+      setConnected(true);
+      setStatus(`You joined ${joined.room_name}.`);
+
+      const { data: oldMessages, error: messagesError } = await supabase
+        .from("room_messages")
+        .select("*")
+        .eq("room_id", joined.room_id)
+        .order("created_at");
+      if (messagesError) setStatus(`Joined room, but messages could not load: ${messagesError.message}`);
+      else if (oldMessages) setMessages(oldMessages as Message[]);
+    } catch (error) {
+      console.error("Join private room error:", error);
+      setStatus(error instanceof Error ? error.message : String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function sendMessage(e: FormEvent) {
+    e.preventDefault();
+    const body = draft.trim();
+    if (!body || (!match && !room) || !userId) return;
+    if (body.length > 1000) { setStatus("Message is too long (maximum 1000 characters)."); return; }
+    setDraft("");
+    const query = room
+      ? supabase.from("room_messages").insert({ room_id: room.room_id, sender_id: userId, body })
+      : supabase.from("messages").insert({ match_id: match!.id, sender_id: userId, body });
+    const { error } = await query;
+    if (error) { setDraft(body); setStatus("Message could not be sent."); }
+  }
+
+  async function leaveChat() {
+    closeVoiceCall();
+    if (match) await supabase.rpc("leave_match", { p_match_id: match.id });
+    setMatch(null); setRoom(null); setMessages([]); setConnected(false); setBusy(false);
+    setStatus("You left the conversation.");
+  }
+
+
+  function relativeActive(lastSeen: string) {
+    const seconds = Math.max(0, Math.floor((Date.now() - new Date(lastSeen).getTime()) / 1000));
+    if (seconds < 90) return "Active now";
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    if (seconds < 86400) return `${Math.floor(seconds / 3600)} hr ago`;
+    return `${Math.floor(seconds / 86400)} days ago`;
+  }
+
+  return (
+    <main className="shell">
+      <div className="dc-3d-scene" aria-hidden="true"><span className="dc-orb dc-orb-one"/><span className="dc-orb dc-orb-two"/><span className="dc-crystal dc-crystal-one"/><span className="dc-ring dc-ring-one"/><span className="dc-orb dc-orb-three"/><span className="dc-triangle dc-triangle-one"/><span className="dc-bubble dc-bubble-one"/><span className="dc-waterdrop dc-waterdrop-one"/><span className="dc-bubble dc-bubble-two"/></div>
+      {(incomingOffer || callState !== "idle") && (
+        <div className="dc-call-overlay" role="dialog" aria-modal="true" aria-label="Devil Chats voice call">
+          <div className="dc-call-card">
+            <div className="dc-call-brand">DEVIL CHATS<span>.</span></div>
+            <div className="dc-call-avatar">{(callPeerName || (incomingOffer ? "GUEST" : "DC")).slice(0, 1).toUpperCase()}</div>
+            <div className="dc-call-name">{incomingOffer ? (presenceList.find(p => p.user_id === incomingOffer.sender_id)?.anon_name || "Someone") : (callPeerName || "Chat member")}</div>
+            <div className="dc-call-state">{incomingOffer ? "INCOMING VOICE CALL" : callState === "calling" ? "RINGING…" : callState === "connected" ? `CONNECTED · ${formatCallTime(callSeconds)}` : "CONNECTING…"}</div>
+            {incomingOffer ? (
+              <div className="dc-call-actions dc-incoming-actions">
+                <button className="dc-call-btn dc-reject" onClick={() => { void sendVoiceSignal(incomingOffer.sender_id, "hangup", {}); setIncomingOffer(null); }} type="button"><b>✕</b><span>Decline</span></button>
+                <button className="dc-call-btn dc-accept" onClick={acceptVoiceCall} type="button"><b>☎</b><span>Accept</span></button>
+              </div>
+            ) : (
+              <div className="dc-call-actions">
+                <button className={`dc-call-btn dc-control ${micMuted ? "dc-control-active" : ""}`} onClick={toggleMicrophone} type="button"><b>{micMuted ? "🔇" : "🎙"}</b><span>{micMuted ? "Unmute" : "Mute"}</span></button>
+                <button className={`dc-call-btn dc-control ${speakerOn ? "dc-control-active" : ""}`} onClick={toggleSpeaker} type="button"><b>🔊</b><span>Speaker {speakerOn ? "On" : "Off"}</span></button>
+                <button className="dc-call-btn dc-reject" onClick={hangUp} type="button"><b>☎</b><span>{callState === "calling" ? "Cancel" : "End call"}</span></button>
+              </div>
+            )}
+            <div className="dc-call-tip">Please use headphones for better experience.</div><div className="dc-call-foot">Private · End-to-end audio connection</div>
+          </div>
+        </div>
+      )}
+      <style jsx global>{`
+        .dc-3d-scene{position:fixed;inset:0;overflow:hidden;pointer-events:none;z-index:0;isolation:isolate}
+        .dc-3d-scene:before{content:"";position:absolute;width:260px;height:260px;left:-110px;top:28%;border-radius:50%;background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.95),rgba(104,190,245,.32) 38%,rgba(48,137,210,.08) 68%,transparent 72%);filter:blur(1px);animation:dc-float 13s ease-in-out infinite}
+        .dc-orb{position:absolute;display:block;border-radius:50%;background:radial-gradient(circle at 28% 24%,rgba(255,255,255,.98),rgba(177,225,255,.72) 18%,rgba(76,164,224,.34) 48%,rgba(61,139,206,.08) 72%);border:1px solid rgba(255,255,255,.8);box-shadow:inset -12px -16px 28px rgba(48,128,190,.14),0 18px 48px rgba(70,145,198,.12);backdrop-filter:blur(4px);animation:dc-float 10s ease-in-out infinite}
+        .dc-orb-one{width:94px;height:94px;right:7%;top:19%}.dc-orb-two{width:48px;height:48px;left:8%;top:72%;animation-delay:-3s}.dc-orb-three{width:30px;height:30px;right:17%;bottom:12%;animation-delay:-6s}
+        .dc-crystal{position:absolute;width:72px;height:72px;right:12%;top:55%;background:linear-gradient(135deg,rgba(255,255,255,.8),rgba(125,198,239,.2));border:1px solid rgba(255,255,255,.9);clip-path:polygon(50% 0,100% 35%,78% 100%,22% 100%,0 35%);filter:drop-shadow(0 15px 20px rgba(62,138,190,.16));animation:dc-spin 18s linear infinite}
+        .dc-ring{position:absolute;width:100px;height:100px;left:12%;top:16%;border:8px solid rgba(119,192,235,.18);border-top-color:rgba(255,255,255,.9);border-radius:50%;transform:rotateX(62deg) rotateZ(-24deg);box-shadow:0 8px 28px rgba(66,143,194,.1);animation:dc-spin 24s linear infinite}
+        .dc-triangle{position:absolute;display:block;width:68px;height:62px;right:27%;top:39%;clip-path:polygon(50% 0,0 100%,100% 100%);background:linear-gradient(145deg,rgba(255,255,255,.92),rgba(91,174,229,.28));filter:drop-shadow(0 12px 20px rgba(55,133,190,.18));animation:dc-drift 17s ease-in-out infinite,dc-turn 22s linear infinite}
+        .dc-bubble{position:absolute;width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 30% 25%,#fff,rgba(151,218,255,.62) 42%,rgba(74,160,218,.15));box-shadow:0 4px 18px rgba(72,153,207,.18);animation:dc-float 8s ease-in-out infinite}
+        .dc-bubble-one{left:28%;bottom:19%}.dc-bubble-two{right:31%;top:70%;width:11px;height:11px;animation-delay:-4s}
+        .dc-waterdrop{position:absolute;width:28px;height:36px;left:18%;top:48%;border-radius:55% 45% 60% 40%;transform:rotate(35deg);background:linear-gradient(145deg,rgba(255,255,255,.9),rgba(98,187,239,.34));box-shadow:inset -4px -5px 10px rgba(49,133,190,.12),0 10px 24px rgba(58,144,202,.12);animation:dc-drift 12s ease-in-out infinite}
+        @keyframes dc-turn{to{transform:rotateY(360deg) rotateZ(360deg)}}@keyframes dc-drift{0%,100%{translate:0 0}50%{translate:14px -20px}}
+        @keyframes dc-float{0%,100%{transform:translate3d(0,0,0)}50%{transform:translate3d(0,-22px,12px)}}@keyframes dc-spin{to{transform:rotate(360deg)}}
+        .shell> :not(.dc-3d-scene){position:relative;z-index:1}
+        @media(prefers-reduced-motion:reduce){.dc-3d-scene *,.dc-3d-scene:before{animation:none!important}}
+        @media(max-width:600px){.dc-orb-one{width:58px;height:58px;right:3%}.dc-crystal{width:46px;height:46px;right:4%}.dc-ring{width:58px;height:58px;left:3%}}
+        .dc-call-overlay{position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(3,3,6,.94);backdrop-filter:blur(14px)}
+        .dc-call-card{width:min(100%,390px);min-height:520px;border:1px solid rgba(255,55,75,.28);border-radius:30px;background:radial-gradient(circle at 50% 18%,rgba(130,15,35,.28),transparent 38%),linear-gradient(160deg,#171014,#08080b 70%);box-shadow:0 25px 90px rgba(0,0,0,.65);display:flex;flex-direction:column;align-items:center;padding:30px 24px;color:#fff;text-align:center}
+        .dc-call-brand{font-size:12px;letter-spacing:4px;font-weight:900;color:#f5f1f3}.dc-call-brand span{color:#ff2948}
+        .dc-call-avatar{width:116px;height:116px;margin-top:62px;border-radius:50%;display:grid;place-items:center;font-size:42px;font-weight:800;background:linear-gradient(145deg,#3b111c,#141116);border:2px solid #ef3150;box-shadow:0 0 0 10px rgba(239,49,80,.08),0 0 45px rgba(239,49,80,.18)}
+        .dc-call-name{margin-top:24px;font-size:25px;font-weight:750;max-width:100%;overflow-wrap:anywhere}.dc-call-state{margin-top:10px;color:#ff7084;font-size:11px;letter-spacing:2px;font-weight:800}
+        .dc-call-actions{display:flex;align-items:center;justify-content:center;gap:28px;margin-top:auto;padding-top:64px;width:100%}.dc-incoming-actions{gap:56px}
+        .dc-call-btn{border:0;background:transparent;color:#fff;display:flex;flex-direction:column;align-items:center;gap:10px;min-width:68px;font-size:12px;cursor:pointer}.dc-call-btn b{width:62px;height:62px;border-radius:50%;display:grid;place-items:center;font-size:24px;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+        .dc-accept b{background:#f45cae;color:#fff}.dc-reject b{background:#e62946;color:#fff}.dc-control b{background:#29262d;color:#fff;border:1px solid #48414a}.dc-control-active b{background:#3c1825;border-color:#f45cae}.dc-call-tip{margin-top:24px;color:#287db5;font-size:12px;font-weight:700;line-height:1.5}.dc-call-foot{margin-top:18px;color:#817780;font-size:10px;letter-spacing:1px}
+        @media(max-width:420px){.dc-call-card{min-height: min(620px,86dvh)}.dc-call-avatar{margin-top:48px}.dc-call-actions{padding-top:45px;gap:18px}}
+      `}</style>
+      <style jsx global>{`
+        :root{color-scheme:light}
+        body{background:radial-gradient(ellipse at 12% 0%,rgba(126,198,255,.38),transparent 36%),radial-gradient(ellipse at 90% 18%,rgba(186,222,255,.65),transparent 34%),linear-gradient(145deg,#edf7ff 0%,#f8fbff 48%,#e7f3ff 100%)!important;color:#12304d}
+        .shell{color:#173653!important;background:transparent!important}
+        .topbar,.name-card,.chat-card,.presence-card,.features>div{background:rgba(255,255,255,.58)!important;border:1px solid rgba(255,255,255,.88)!important;box-shadow:0 12px 40px rgba(49,116,171,.10),inset 0 1px 0 rgba(255,255,255,.95)!important;backdrop-filter:blur(22px) saturate(165%)!important;-webkit-backdrop-filter:blur(22px) saturate(165%)!important;border-radius:24px!important}
+        .topbar{padding:16px 22px!important}.wordmark{color:#123b62!important;font-size:clamp(21px,3.2vw,30px)!important;font-weight:1000!important;letter-spacing:2px!important;text-shadow:0 1px 0 #fff,0 2px 0 #c5e2f7,0 4px 0 #8bbfe3,0 8px 18px rgba(39,111,165,.22)!important;transform:translateX(5px)}.dot{color:#2588df!important}.privacy-pill{color:#39749f!important;background:rgba(225,242,255,.78)!important;border:1px solid rgba(108,177,229,.22)!important}
+        .privacy-pill i,.state.online i,.presence-total i{background:#2b9be8!important;box-shadow:0 0 12px rgba(43,155,232,.45)!important}
+        .hero .eyebrow,.eyebrow{color:#4387b8!important}.hero h1{color:#153b5c!important}.hero h1 span{color:#268cdb!important}.intro,.subline,.name-hint,.presence-caption{color:#63819a!important}
+        .name-card,.chat-card,.presence-card{padding:24px!important}label,.room-form h3,.card-title,.presence-heading h2,.features h3{color:#174568!important}
+        input,.composer input{background:rgba(255,255,255,.72)!important;border:1px solid rgba(112,174,218,.35)!important;color:#173b59!important;box-shadow:inset 0 1px 3px rgba(45,105,151,.04)!important}input::placeholder,.composer input::placeholder{color:#8ba8bf!important}input:focus{outline:none!important;border-color:#55a9e9!important;box-shadow:0 0 0 4px rgba(67,164,231,.13)!important}
+        button.primary,.send,.name-form button{background:linear-gradient(135deg,#48b4f5,#247fd0)!important;color:white!important;border:1px solid rgba(255,255,255,.72)!important;box-shadow:0 8px 22px rgba(43,139,207,.24)!important}
+        .mode-tabs{background:rgba(220,239,253,.72)!important;border:1px solid rgba(122,183,224,.22)!important;border-radius:16px!important;padding:5px!important}.mode-tabs button{color:#527895!important}.mode-tabs button.active{background:rgba(255,255,255,.9)!important;color:#176db0!important;box-shadow:0 4px 14px rgba(42,117,170,.12)!important;border-radius:12px!important}
+        .state{color:#7993a8!important}.state.online{color:#2185c8!important}.chat-window{background:rgba(235,247,255,.56)!important;border:1px solid rgba(142,194,230,.25)!important;border-radius:20px!important}.empty-state h2{color:#214b6c!important}.empty-state p,.system-note{color:#6d8ca4!important}
+        .message{border:1px solid rgba(131,184,221,.25)!important;box-shadow:0 5px 18px rgba(49,110,157,.07)!important}.message.mine{background:linear-gradient(135deg,#d8efff,#c6e6fb)!important;color:#16466b!important}.message.theirs{background:rgba(255,255,255,.88)!important;color:#234966!important}.sender,.message time{color:#6689a5!important}
+        .room-share,.room-form{background:rgba(244,250,255,.68)!important;border:1px solid rgba(135,190,228,.28)!important;border-radius:18px!important}.voice-button,.danger{border:1px solid rgba(93,163,211,.28)!important;background:rgba(255,255,255,.72)!important;color:#2878b2!important;border-radius:14px!important}.call-button{background:linear-gradient(135deg,#dff2ff,#bfe3fb)!important;color:#176ca9!important}
+        .presence-person{background:rgba(255,255,255,.56)!important;border:1px solid rgba(133,186,222,.2)!important;border-radius:14px!important}.presence-name{color:#244e6e!important}.presence-time{color:#7b9ab2!important}.presence-avatar{background:linear-gradient(135deg,#b9e3ff,#72b9ec)!important;color:#15527f!important}
+        .quote-card{margin:0 0 18px;padding:18px 20px;border-radius:20px;background:linear-gradient(135deg,rgba(255,255,255,.82),rgba(215,237,253,.72));border:1px solid rgba(255,255,255,.95);box-shadow:0 12px 34px rgba(49,116,171,.12),inset 0 1px 0 #fff;text-align:center;color:#285879;font-size:14px;line-height:1.65;font-weight:650}.quote-card strong{display:block;margin-top:7px;color:#2488c8;font-size:12px;letter-spacing:2px}.name-status.success{color:#138b4d!important;font-weight:800!important}.message audio.voice-player{display:block;width:min(280px,100%);max-width:100%;margin:8px 0 0 auto;position:relative;right:0}.features>div{padding:22px!important}.features>div b{color:#278bd2!important}.features p,footer{color:#6c8ba4!important}.status-text,.name-status{color:#447caa!important}
+        .dc-call-overlay{background:rgba(224,241,253,.82)!important;backdrop-filter:blur(22px)!important}.dc-call-card{background:linear-gradient(145deg,rgba(255,255,255,.91),rgba(225,242,255,.88))!important;border:1px solid rgba(255,255,255,.95)!important;box-shadow:0 24px 80px rgba(36,111,166,.2)!important;color:#173d5c!important;backdrop-filter:blur(24px)!important}
+        .dc-call-tip{color:#287db5!important}.dc-call-brand{color:#174568!important}.dc-call-brand span{color:#268cdb!important}.dc-call-avatar{background:linear-gradient(145deg,#d9efff,#a9d8f7)!important;border-color:#55a9e9!important;color:#15527f!important;box-shadow:0 0 0 10px rgba(64,157,218,.08),0 0 40px rgba(64,157,218,.18)!important}.dc-call-name{color:#173d5c!important}.dc-call-state{color:#278bd2!important}.dc-control b{background:#e5f3fc!important;color:#216b9f!important;border-color:#b6d9ef!important}.dc-control-active b{background:#cceaff!important;border-color:#55a9e9!important}.dc-call-foot{color:#7593aa!important}
+        @media(max-width:600px){.dc-triangle{right:8%;width:44px;height:40px}.dc-waterdrop{left:5%;width:20px;height:27px}.quote-card{font-size:13px;padding:15px}.topbar,.name-card,.chat-card,.presence-card{border-radius:20px!important}.name-card,.chat-card,.presence-card{padding:17px!important}}
+      `}</style>
+      <header className="topbar">
+        <a className="wordmark" href="/">DEVIL CHATS<span className="dot">.</span></a>
+        <span className="privacy-pill"><i /> ANONYMOUS MODE</span>
+      </header>
+
+      <section className="hero">
+        <div className="eyebrow">NO PROFILES. NO PRESSURE. JUST PEOPLE.</div>
+        <h1>Talk to someone.<br /><span>Be anyone.</span></h1>
+        <p className="intro">Meet a stranger at random, or create a password-protected room for people you choose.</p>
+      </section>
+
+      <section className="quote-card">No need to grieve over those who left—move on, meet new people, and let the past fade away.<strong>~ ASHU</strong></section>
+
+      <section className="name-card">
+        <form onSubmit={saveDisplayName} className="name-form">
+          <label htmlFor="display-name">YOUR CHAT NAME</label>
+          <input id="display-name" value={nameDraft} onChange={e => setNameDraft(e.target.value)} placeholder="Choose a display name" maxLength={24} />
+          <button type="submit" disabled={!userId || !nameDraft.trim()}>SAVE NAME</button>
+        </form>
+        <span className="name-hint">This name is shown to other people. You can use a nickname.</span>
+        {nameStatus && <span className={`name-status ${nameStatus === "Name saved successfully!" ? "success" : ""}`}>{nameStatus}</span>}
+      </section>
+
+      <section className="chat-card">
+        <div className="mode-tabs">
+          <button className={mode === "random" ? "active" : ""} onClick={() => { setMode("random"); leaveChat(); }}>RANDOM CHAT</button>
+          <button className={mode === "private" ? "active" : ""} onClick={() => { setMode("private"); leaveChat(); }}>PRIVATE ROOM</button>
+        </div>
+
+        {mode === "private" && !room && (
+          <div className="room-setup">
+            <div className="room-intro"><h2>Your room. Your people.</h2><p>Create a room and share its code + password, or join a friend's room.</p></div>
+            <div className="room-forms">
+              <form onSubmit={createRoom} className="room-form">
+                <h3>CREATE A ROOM</h3>
+                <input value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="Room name" maxLength={40} required />
+                <input value={roomPassword} onChange={e => setRoomPassword(e.target.value)} placeholder="Set password (min. 4 characters)" type="password" minLength={4} required />
+                <button className="primary" disabled={busy || !userId}>CREATE PRIVATE ROOM</button>
+              </form>
+              <form onSubmit={joinRoom} className="room-form">
+                <h3>JOIN A ROOM</h3>
+                <input value={roomCode} onChange={e => setRoomCode(e.target.value)} placeholder="Enter room code" maxLength={10} required />
+                <input value={joinPassword} onChange={e => setJoinPassword(e.target.value)} placeholder="Enter room password" type="password" required />
+                <button className="primary secondary-button" disabled={busy || !userId}>JOIN WITH PASSWORD</button>
+              </form>
+            </div>
+          </div>
+        )}
+
+        <div className="card-head">
+          <div><div className="card-title">{room ? room.room_name : mode === "private" ? "Private room chat" : "Stranger chat"}</div><div className="subline">Your identity stays private to other users.</div></div>
+          <div className={`state ${connected ? "online" : ""}`}><i />{connected ? "CONNECTED" : "NOT CONNECTED"}</div>
+        </div>
+
+        {room && (
+          <div className="room-share">
+            <div><small>ROOM CODE</small><strong>{room.room_code}</strong></div>
+            <p>Share this code <b>and your room password</b> with invited people. Keep the password private.</p>
+          </div>
+        )}
+
+        <div className="chat-window">
+          {!connected ? (
+            <div className="empty-state"><div className="orbit"><span>?</span></div><h2>{mode === "private" ? "A private space for your circle." : "Someone out there is waiting."}</h2><p>{mode === "private" ? "Create a room or join one with a room code and password." : "Tap the button below to find a random chat partner."}</p></div>
+          ) : (
+            <div className="messages">
+              <div className="system-note">Stay respectful. Never share passwords, financial details, or personal information.</div>
+              {messages.map((m) => (
+                <div key={m.id} className={`message ${m.sender_id === userId ? "mine" : "theirs"}`}>
+                  <span className="sender">{m.sender_id === userId ? displayName || "YOU" : presenceList.find(p => p.user_id === m.sender_id)?.anon_name || "MEMBER"}</span>{m.body.startsWith("__VOICE__:") ? (voiceUrls[m.id] ? <audio className="voice-player" controls preload="none" src={voiceUrls[m.id]} /> : <p>Loading voice message…</p>) : <p>{m.body}</p>}
+                  <time>{new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
+                </div>
+              ))}
+              <div ref={bottomRef} />
+            </div>
+          )}
+        </div>
+
+        {connected && (
+          <>
+            <form className="composer" onSubmit={sendMessage}>
+              <input value={draft} onChange={e => setDraft(e.target.value)} placeholder="Write a message..." maxLength={1000} aria-label="Message" />
+              <button className="send" type="submit" disabled={!draft.trim()}>SEND ↗</button>
+            </form>
+            <div className="voice-toolbar">
+              <button className={recording ? "voice-button recording" : "voice-button"} onClick={recording ? stopRecording : startRecording} type="button">{recording ? "■ STOP RECORDING" : "🎙 VOICE MESSAGE"}</button>
+              {callState === "idle" && <button className="voice-button call-button" onClick={startVoiceCall} type="button">☎ LIVE VOICE CALL</button>}
+              <audio ref={remoteAudioRef} autoPlay playsInline />
+              {callState !== "idle" && <span className="call-status">{callState === "calling" ? `Calling ${callPeerName || "member"}…` : `Voice call · ${callPeerName || "connecting"}`}</span>}
+            </div>
+          </>
+        )}
+
+        <div className="actions">
+          {mode === "random" && !connected && <button className="primary" onClick={findPartner} disabled={!userId || busy}>{busy ? <><span className="spinner" /> FINDING A STRANGER</> : "START ANONYMOUS CHAT"}</button>}
+          {connected && <button className="danger" onClick={leaveChat}>LEAVE CHAT</button>}
+          <p className="status-text">{status}</p>
+        </div>
+      </section>
+
+
+      <section className="presence-card">
+        <div className="presence-heading">
+          <div><span className="eyebrow">COMMUNITY PULSE</span><h2>Who's around?</h2></div>
+          <span className="presence-total"><i /> {presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).length} ONLINE</span>
+        </div>
+        <p className="presence-caption">Anonymous visitors seen recently. Online status updates about every 30 seconds.</p>
+        <div className="presence-list">
+          {presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).length === 0 ? <span className="presence-empty">No one is online right now.</span> : presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).map(p => {
+            const online = true;
+            return <div className="presence-person" key={p.user_id}>
+              <span className={`presence-avatar ${online ? "is-online" : ""}`}>{p.anon_name.slice(-2)}</span>
+              <span className="presence-name">{p.anon_name}</span>
+              <span className="presence-time">{relativeActive(p.last_seen)}</span>
+            </div>;
+          })}
+        </div>
+      </section>
+
+      <section className="features">
+        <div><b>01</b><h3>Stay anonymous</h3><p>No public profile or display name needed.</p></div>
+        <div><b>02</b><h3>Private rooms</h3><p>Invite people using a room code and password.</p></div>
+        <div><b>03</b><h3>Voice chat</h3><p>Send voice messages or start a live one-to-one voice call.</p></div>
+      </section>
+      <footer><span>DEVIL CHATS © {new Date().getFullYear()}</span><span>Be respectful. Stay safe. Keep it human.</span></footer>
+
+      <a
+        href="https://t.me/Tivoxs"
+        target="_blank"
+        rel="noopener noreferrer"
+        aria-label="Contact Admin on Telegram"
+        style={{
+          position: "fixed",
+          right: "18px",
+          bottom: "18px",
+          zIndex: 1000,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "8px",
+          padding: "12px 16px",
+          borderRadius: "999px",
+          background: "linear-gradient(135deg,#20c978,#079653)",
+          color: "#ffffff",
+          fontWeight: 700,
+          fontSize: "14px",
+          textDecoration: "none",
+          boxShadow: "0 6px 22px rgba(16, 185, 105, 0.35)",
+        }}
+      >
+        <span aria-hidden="true">✈</span> Contact Admin
+      </a>
+    </main>
+  );
+}
