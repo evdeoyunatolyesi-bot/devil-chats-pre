@@ -697,6 +697,25 @@ export default function Home() {
         .dc-call-foot{margin-top:8px!important;color:#777!important}
         .dc-call-outline-logo{margin-top:8px!important;font-size:clamp(28px,8vw,52px)!important;line-height:1!important;color:transparent!important;-webkit-text-stroke:1px #999!important;white-space:normal!important}
         @media(max-width:480px){.dc-call-overlay{padding:12px!important}.dc-call-screen{width:calc(100vw - 28px)!important;max-height:calc(100dvh - 28px)!important;padding:22px 16px 18px!important;border-radius:24px!important}.dc-call-avatar{width:78px!important;height:78px!important}.dc-call-actions{margin-top:22px!important}}
+        /* Feature cards rise into place one after another. */
+        @keyframes dc-feature-rise {
+          0% { opacity: 0; transform: translateY(42px) scale(.975); }
+          100% { opacity: 1; transform: translateY(0) scale(1); }
+        }
+        .dc-feature-grid article {
+          opacity: 0;
+          animation: dc-feature-rise .8s cubic-bezier(.2,.75,.25,1) forwards;
+          will-change: transform, opacity;
+        }
+        .dc-feature-grid article:nth-child(1) { animation-delay: .08s; }
+        .dc-feature-grid article:nth-child(2) { animation-delay: .22s; }
+        .dc-feature-grid article:nth-child(3) { animation-delay: .36s; }
+        .dc-feature-grid article:nth-child(4) { animation-delay: .50s; }
+        .dc-feature-grid article:nth-child(5) { animation-delay: .64s; }
+        .dc-feature-grid article:nth-child(6) { animation-delay: .78s; }
+        @media (prefers-reduced-motion: reduce) {
+          .dc-feature-grid article { opacity: 1; animation: none; transform: none; }
+        }
       `}</style>
       <header className="topbar dc-nav">
         <a className="wordmark" href="#home" onClick={(e) => { e.preventDefault(); setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}>♆</a>
@@ -706,7 +725,6 @@ export default function Home() {
           <a href="#about" onClick={() => setView("home")}>ⓘ <span>About</span></a>
           <a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">✉ <span>Contact</span></a>
         </nav>
-        <div className="dc-top-logo" aria-label="Devil Chats 3D logo">DEVIL CHATS<small>ANONYMOUS CHAT</small></div>
       </header>
 
       {view === "home" && (
