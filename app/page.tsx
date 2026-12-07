@@ -1,7 +1,7 @@
 "use client";
 
 import { Component, FormEvent, ReactNode, useEffect, useMemo, useRef, useState, Suspense } from "react";
-import { Canvas, useFrame } from "@react-three/fiber";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import * as THREE from "three";
 import { getSupabase } from "@/lib/supabase";
@@ -49,6 +49,8 @@ class SafeBoundary extends Component<{ children: ReactNode }, { failed: boolean 
 function ChromeSculpture() {
   const group = useRef<THREE.Group>(null);
   const drops = useRef<THREE.Group>(null);
+  const viewport = useThree((st) => st.viewport);
+  const fit = Math.min(1, viewport.width / 3.9, viewport.height / 3.7);
   useFrame((state, delta) => {
     if (group.current) {
       group.current.rotation.y += delta * 0.16;
@@ -66,16 +68,16 @@ function ChromeSculpture() {
   const darkChrome = useMemo(() => new THREE.MeshPhysicalMaterial({ color: "#454851", metalness: 1, roughness: 0.16, clearcoat: 1 }), []);
   const positions: [number, number, number][] = [[-1.45,.9,.2],[-1.1,-.8,.7],[1.45,.9,-.2],[1.55,-.65,.3],[.5,1.35,.4],[-.4,1.45,-.3],[.9,-1.25,.2],[-1.55,.05,-.3],[.15,-1.45,.5],[1.25,.1,-.7]];
   return <>
-    <group ref={group} scale={0.92}>
+    <group ref={group} scale={0.92 * fit}>
       <mesh material={chrome} rotation={[0.35,0.2,0.4]}><torusKnotGeometry args={[0.78,0.19,240,32,2,3]} /></mesh>
       <mesh material={darkChrome} rotation={[1.15,0.4,-0.5]} scale={[1.04,1.04,1.04]}><torusKnotGeometry args={[0.63,0.105,220,24,3,5]} /></mesh>
       <mesh material={chrome} rotation={[0.2,1.1,0.9]} scale={[0.78,0.78,0.78]}><torusGeometry args={[1.18,0.035,16,180]} /></mesh>
       <mesh material={darkChrome} rotation={[1.05,0.2,0.15]} scale={[0.88,0.88,0.88]}><torusGeometry args={[1.18,0.022,12,180]} /></mesh>
     </group>
-    <group ref={drops}>
+    <group ref={drops} scale={fit}>
       {positions.map((pos, i) => <mesh key={i} position={pos} scale={i % 3 === 0 ? 0.095 : 0.055} material={chrome}><sphereGeometry args={[1,32,32]} /></mesh>)}
     </group>
-    <mesh rotation={[-Math.PI/2,0,0]} position={[0,-1.65,0]}><circleGeometry args={[1.65,64]} /><meshBasicMaterial color="#aeb2ba" transparent opacity={0.12} /></mesh>
+    <mesh rotation={[-Math.PI/2,0,0]} position={[0,-1.65 * fit,0]} scale={fit}><circleGeometry args={[1.65,64]} /><meshBasicMaterial color="#aeb2ba" transparent opacity={0.12} /></mesh>
   </>;
 }
 
@@ -122,6 +124,10 @@ export default function Home() {
   const barRef = useRef<HTMLElement>(null);
   const headRef = useRef<HTMLElement>(null);
   const [staticFeatures, setStaticFeatures] = useState(false);
+  const artRef = useRef<HTMLDivElement>(null);
+  const navRef = useRef<HTMLElement>(null);
+  const progressRef = useRef<HTMLElement>(null);
+  const [artVisible, setArtVisible] = useState(true);
   const supabase = getSupabase();
 
   useEffect(() => {
@@ -633,54 +639,109 @@ export default function Home() {
     window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
   }
 
-  // Features: vertical timeline. Each card is revealed automatically, one after another,
-  // as the page scrolls down; the rail line fills and the counter follows along.
+  // Smooth scroll motion. Reveals use IntersectionObserver (cheap, no per-frame work);
+  // the per-frame code only touches transform/class, never blur or layout.
   useEffect(() => {
     if (view !== "home") return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     const section = featuresRef.current;
     const list = trackRef.current;
-    if (!section || !list) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setStaticFeatures(true); return; }
+    const cleanups: Array<() => void> = [];
+
+    // Pause the 3D scene while it is off-screen (saves battery on phones).
+    if (artRef.current && "IntersectionObserver" in window) {
+      const vis = new IntersectionObserver(([en]) => setArtVisible(en.isIntersecting), { rootMargin: "80px" });
+      vis.observe(artRef.current);
+      cleanups.push(() => vis.disconnect());
+    }
+
+    if (reduce || !("IntersectionObserver" in window)) {
+      setStaticFeatures(true);
+      return () => cleanups.forEach((fn) => fn());
+    }
     setStaticFeatures(false);
-    const cards = Array.from(list.querySelectorAll<HTMLElement>(".dc-feature-card"));
-    if (!cards.length) return;
+
+    // Generic reveal for sections.
+    const items = Array.from(document.querySelectorAll<HTMLElement>(".dc-home [data-reveal]"));
+    const revealIO = new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        en.target.classList.add("dc-in");
+        revealIO.unobserve(en.target);
+      });
+    }, { rootMargin: "0px 0px -10% 0px", threshold: 0.12 });
+    items.forEach((el) => { el.classList.add(el.dataset.reveal === "fade" ? "dc-pre-fade" : "dc-pre"); revealIO.observe(el); });
+    cleanups.push(() => { revealIO.disconnect(); items.forEach((el) => el.classList.remove("dc-pre", "dc-pre-fade", "dc-in")); });
+
+    // Feature cards: reveal one by one, highlight the one nearest the middle, fill the rail.
+    if (section && list) {
+      const cards = Array.from(list.querySelectorAll<HTMLElement>(".dc-feature-card"));
+      const cardIO = new IntersectionObserver((entries) => {
+        entries.forEach((en) => {
+          if (!en.isIntersecting) return;
+          en.target.classList.add("is-on");
+          cardIO.unobserve(en.target);
+          onScroll();
+        });
+      }, { rootMargin: "0px 0px -14% 0px", threshold: 0.2 });
+      cards.forEach((c) => cardIO.observe(c));
+      cleanups.push(() => cardIO.disconnect());
+
+      let raf = 0;
+      let activeIdx = -1;
+      const clamp = (x: number) => Math.min(1, Math.max(0, x));
+      const update = () => {
+        raf = 0;
+        const vh = window.innerHeight;
+        const listRect = list.getBoundingClientRect();
+        let best = Infinity, active = -1;
+        cards.forEach((card, i) => {
+          if (!card.classList.contains("is-on")) return;
+          const r = card.getBoundingClientRect();
+          const d = Math.abs(r.top + r.height / 2 - vh * 0.5);
+          if (r.top < vh * 0.7 && r.bottom > vh * 0.2 && d < best) { best = d; active = i; }
+        });
+        if (active !== activeIdx) {
+          activeIdx = active;
+          cards.forEach((card, i) => card.classList.toggle("is-active", i === active));
+        }
+        const rail = barRef.current?.parentElement;
+        const p = clamp((vh * 0.72 - listRect.top) / Math.max(1, listRect.height - vh * 0.1));
+        if (barRef.current) barRef.current.style.transform = `scaleY(${p})`;
+        if (headRef.current && rail) headRef.current.style.transform = `translate3d(0, ${p * rail.offsetHeight}px, 0)`;
+      };
+      function onScroll() { if (!raf) raf = window.requestAnimationFrame(update); }
+      update();
+      window.addEventListener("scroll", onScroll, { passive: true });
+      window.addEventListener("resize", onScroll);
+      cleanups.push(() => {
+        window.removeEventListener("scroll", onScroll);
+        window.removeEventListener("resize", onScroll);
+        if (raf) window.cancelAnimationFrame(raf);
+      });
+    }
+    return () => cleanups.forEach((fn) => fn());
+  }, [view]);
+
+  // Top progress bar, nav shadow once scrolled, gentle hero parallax.
+  useEffect(() => {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     let raf = 0;
-    const clamp = (x: number) => Math.min(1, Math.max(0, x));
-    const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
-    const update = () => {
+    const run = () => {
       raf = 0;
-      const vh = window.innerHeight;
-      const listRect = list.getBoundingClientRect();
-      const from = vh * 0.94, to = vh * 0.66;
-      let active = -1, best = Infinity;
-      cards.forEach((card, i) => {
-        const top = listRect.top + card.offsetTop; // layout position, unaffected by the reveal transform
-        const d = Math.abs(top + card.offsetHeight / 2 - vh * 0.5);
-        if (top < vh * 0.62 && d < best) { best = d; active = i; }
-      });
-      cards.forEach((card, i) => {
-        const top = listRect.top + card.offsetTop;
-        const r = clamp((from - top) / (from - to));
-        const e = easeOut(r);
-        const on = i === active;
-        card.style.opacity = String(r * (on ? 1 : 0.62 + 0.38 * r));
-        card.style.transform = `perspective(900px) translate3d(0, ${(1 - e) * 70}px, 0) rotateX(${(1 - e) * 14}deg) scale(${0.94 + 0.06 * e + (on ? 0.02 : 0)})`;
-        card.style.filter = r < 1 ? `blur(${(1 - e) * 7}px)` : "none";
-        card.classList.toggle("is-on", r >= 1);
-        card.classList.toggle("is-active", on && r >= 1);
-        const icon = card.firstElementChild?.nextElementSibling as HTMLElement | null;
-        if (icon) icon.style.transform = `rotate(${(1 - e) * -90}deg) scale(${0.6 + 0.4 * e})`;
-      });
-      const last = cards[cards.length - 1];
-      const end = listRect.top + last.offsetTop + 30;
-      const p = clamp((vh * 0.8 - listRect.top) / Math.max(1, end - listRect.top));
-      if (headRef.current && barRef.current?.parentElement) {
-        headRef.current.style.transform = `translate3d(0, ${p * barRef.current.parentElement.offsetHeight}px, 0)`;
+      const y = window.scrollY;
+      const max = document.documentElement.scrollHeight - window.innerHeight;
+      if (progressRef.current) progressRef.current.style.transform = `scaleX(${max > 0 ? Math.min(1, y / max) : 0})`;
+      navRef.current?.classList.toggle("is-stuck", y > 12);
+      const art = artRef.current;
+      if (art && !reduce) {
+        const t = Math.min(1, y / (window.innerHeight * 0.9));
+        art.style.transform = `translate3d(0, ${t * 36}px, 0) scale(${1 - t * 0.05})`;
+        art.style.opacity = String(1 - t * 0.5);
       }
-      if (barRef.current) barRef.current.style.transform = `scaleY(${p})`;
     };
-    const onScroll = () => { if (!raf) raf = window.requestAnimationFrame(update); };
-    update();
+    const onScroll = () => { if (!raf) raf = window.requestAnimationFrame(run); };
+    run();
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     return () => {
@@ -700,6 +761,7 @@ export default function Home() {
 
   return (
     <main className="shell">
+      <div className="dc-progress" aria-hidden="true"><i ref={progressRef} /></div>
       {(incomingOffer || callState !== "idle") && (
         <div className="dc-call-overlay" role="dialog" aria-modal="true" aria-label="Devil Chats voice call">
           <div className="dc-call-screen">
@@ -936,8 +998,81 @@ export default function Home() {
         .shell .presence-time{font-size:11px;color:#777!important;white-space:nowrap}
         .shell .presence-empty{font-size:14px;color:#777}
         @media(max-width:700px){.shell .name-form{grid-template-columns:1fr}.shell .name-form button{width:100%}.shell .room-forms{grid-template-columns:1fr}.shell .mode-tabs{display:flex;width:100%}.shell .mode-tabs button{flex:1;padding:11px 8px;font-size:12px}.shell .composer button{padding:14px 16px}.shell .message{max-width:88%}.shell .voice-button{flex:1}.shell .actions button{width:100%}.shell .presence-list{grid-template-columns:1fr}.shell .presence-heading{align-items:flex-start;flex-direction:column}}
+
+        /* ===== Polish v2: fitted 3D, sticky tab-bar nav, smooth scroll motion ===== */
+        html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+        .shell{overflow-x:clip}
+        .shell img,.shell canvas,.shell audio{max-width:100%}
+        .shell h1,.shell h2,.shell h3,.shell p{overflow-wrap:anywhere}
+        .dc-home section[id]{scroll-margin-top:92px}
+        .shell>.dc-progress{position:fixed;left:0;right:0;top:0;height:3px;z-index:80;pointer-events:none}
+        .dc-progress i{display:block;height:100%;background:#050505;transform-origin:0 50%;transform:scaleX(0);will-change:transform}
+        .shell>.topbar.dc-nav{position:sticky;top:max(8px,env(safe-area-inset-top));z-index:60;background:rgba(255,255,255,.78)!important;-webkit-backdrop-filter:saturate(1.5) blur(14px);backdrop-filter:saturate(1.5) blur(14px);transition:box-shadow .35s ease,background .35s ease}
+        .shell>.topbar.dc-nav.is-stuck{background:rgba(255,255,255,.9)!important;box-shadow:0 10px 30px rgba(0,0,0,.12)!important}
+        .dc-nav-links a:active,.dc-nav-links button:active,.dc-start:active{transform:scale(.97)}
+        /* 3D art: fixed box so the canvas can never grow past the screen */
+        .shell .dc-metal-art{position:relative;display:block;width:100%;max-width:100%;height:clamp(300px,42vw,520px);min-height:0;overflow:hidden;perspective:none;contain:layout paint;will-change:transform,opacity}
+        .shell .dc-metal-art>div:first-child{position:absolute!important;inset:0;width:100%!important;height:100%!important}
+        .shell .dc-metal-art canvas{display:block;width:100%!important;height:100%!important;min-height:0!important}
+        .dc-art-shadow{left:12.5%}
+        /* Hero entrance */
+        @keyframes dc-rise{from{opacity:0;transform:translate3d(0,22px,0)}to{opacity:1;transform:none}}
+        @keyframes dc-fadein{from{opacity:0}to{opacity:1}}
+        .dc-hero-copy>*{animation:dc-rise .9s cubic-bezier(.22,1,.36,1) both}
+        .dc-hero-copy>:nth-child(2){animation-delay:.08s}.dc-hero-copy>:nth-child(3){animation-delay:.16s}.dc-hero-copy>:nth-child(4){animation-delay:.24s}
+        .dc-metal-art>div:first-child{animation:dc-fadein 1.2s ease .2s both}
+        /* Scroll reveals */
+        .dc-pre{opacity:0;transform:translate3d(0,26px,0);transition:opacity .8s cubic-bezier(.22,1,.36,1),transform .8s cubic-bezier(.22,1,.36,1)}
+        .dc-pre-fade{opacity:0;transition:opacity 1s ease}
+        .dc-pre.dc-in{opacity:1;transform:none}
+        .dc-pre-fade.dc-in{opacity:1}
+        /* Feature cards: calm slide-up, no blur, no 3D tilt */
+        .dc-feature-card{opacity:0;transform:translate3d(0,32px,0) scale(.97);will-change:auto;transform-origin:50% 50%;transition:opacity .7s cubic-bezier(.22,1,.36,1),transform .7s cubic-bezier(.22,1,.36,1),background .45s,border-color .45s,box-shadow .45s}
+        .dc-feature-card.is-on{opacity:1;transform:none}
+        .dc-feat-icon{transform:scale(.7) rotate(-18deg);transition:transform .8s cubic-bezier(.34,1.56,.64,1) .12s,background .45s,color .45s}
+        .dc-feature-card.is-on .dc-feat-icon{transform:none}
+        .dc-feat-dot{box-sizing:content-box}
+        .dc-feat-intro{top:104px}
+        .dc-feat-rail i,.dc-feat-head{transition:none}
+        .dc-features-static .dc-feat-icon{transform:none!important}
+        @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.dc-hero-copy>*,.dc-metal-art>div:first-child{animation:none!important}.dc-pre,.dc-pre-fade{opacity:1!important;transform:none!important}}
+        /* Phone layout: compact, one-screen hero, bottom-bar style nav */
+        @media(max-width:800px){
+          .dc-feat-intro{position:static!important}
+          .dc-home-features{padding:40px 0 44px!important}
+          .dc-feat-list{gap:22px!important;padding:6px 0 4vh 34px!important}
+          .dc-feat-rail{left:11px;bottom:4vh}
+          .dc-feat-dot{left:-31px!important;top:24px!important}
+          .dc-feature-card{padding:16px!important;gap:12px!important;border-radius:18px!important}
+          .dc-feature-card:after{font-size:56px;right:14px;bottom:4px}
+          .dc-feature-card h3{font-size:17px!important;margin:6px 0!important}
+          .dc-feature-card p{font-size:14px;line-height:1.55}
+          .dc-feat-icon{width:42px;height:42px;border-radius:13px}
+        }
+        @media(max-width:700px){
+          .shell{padding:8px 12px max(20px,env(safe-area-inset-bottom))!important}
+          .dc-landing-hero{padding:26px 2px 6px!important;min-height:0!important;gap:0!important}
+          .dc-hero-copy h1{font-size:clamp(54px,16.5vw,92px)!important;margin:14px 0 16px!important}
+          .dc-hero-copy .eyebrow{font-size:10px;letter-spacing:2px}
+          .dc-hero-copy p{font-size:15.5px!important;padding-left:14px!important}
+          .dc-start{width:100%;justify-content:space-between;margin-top:20px}
+          .dc-start>span:nth-child(2){flex:1;text-align:left}
+          .shell .dc-metal-art{height:clamp(230px,68vw,330px);margin-top:4px}
+          .dc-about{padding:34px 0!important}
+          .dc-home-features h2,.dc-about h2{font-size:clamp(32px,10vw,44px);margin:8px 0 18px}
+          .dc-about p{font-size:15.5px!important}
+          .quote-card{margin:8px 0 18px!important}
+          .dc-bottom-logo{font-size:min(10.6vw,78px)!important;white-space:nowrap!important;margin:14px auto 18px!important}
+          .shell footer{display:flex;flex-direction:column;gap:6px;text-align:center;font-size:12px}
+        }
+        @media(max-width:600px){
+          .shell>.topbar.dc-nav{padding:4px!important;min-height:0!important;border-radius:22px!important;gap:0!important}
+          .dc-nav-links{width:100%;padding:2px;gap:2px;border:0!important;background:transparent!important}
+          .dc-nav-links a,.dc-nav-links button{flex:1;flex-direction:column;justify-content:center;gap:3px!important;padding:8px 2px!important;border-radius:17px;line-height:1}
+          .dc-nav-links a span,.dc-nav-links button span{font-size:11px!important}
+        }
       `}</style>
-      <header className="topbar dc-nav">
+      <header className="topbar dc-nav" ref={navRef}>
         <nav className="dc-nav-links" aria-label="Main navigation">
           <button className={view === "home" ? "selected" : ""} onClick={() => { setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}><IconHome /> <span>Home</span></button>
           <a href="#features" onClick={(e) => goToSection(e, "features")}><IconFeatures /> <span>Features</span></a>
@@ -955,8 +1090,8 @@ export default function Home() {
               <p>Meet strangers, make friends,<br/>or create your own private chat room.</p>
               <button className="dc-start" onClick={() => { setView("chat"); window.scrollTo({top:0,behavior:"smooth"}); }}><span className="dc-start-ico"><IconChat /></span><span>Start Chatting</span><span className="dc-start-arrow"><IconArrow /></span></button>
             </div>
-            <div className="dc-metal-art" aria-label="Animated reflective silver 3D sculpture with floating droplets">
-              <SafeBoundary><Canvas camera={{ position: [0, 0, 4.6], fov: 42 }} dpr={[1, 1.6]} gl={{ antialias: true, alpha: true }}>
+            <div className="dc-metal-art" ref={artRef} aria-label="Animated reflective silver 3D sculpture with floating droplets">
+              <SafeBoundary><Canvas camera={{ position: [0, 0, 4.6], fov: 42 }} dpr={[1, 1.5]} frameloop={artVisible ? "always" : "never"} gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}>
                 <ambientLight intensity={1.15} />
                 <directionalLight position={[4, 5, 5]} intensity={3.2} />
                 <directionalLight position={[-4, -2, 3]} intensity={2.4} />
@@ -975,7 +1110,7 @@ export default function Home() {
             ref={featuresRef}
           >
             <div className="dc-feat-layout">
-              <div className="dc-feat-intro">
+              <div className="dc-feat-intro" data-reveal="up">
                 <div className="eyebrow">WHAT YOU CAN DO</div><h2>Features</h2>
               </div>
               <div className="dc-feat-list" ref={trackRef}>
@@ -991,9 +1126,9 @@ export default function Home() {
               </div>
             </div>
           </section>
-          <section className="dc-about" id="about"><div className="eyebrow">ABOUT THE COMMUNITY</div><h2>Talk to someone.<br/>Be anyone.</h2><p>Devil Chats is an anonymous chatting space made to help people meet, talk and build new connections. Start a random conversation or create a private room for people you choose. Be respectful, protect your privacy and keep conversations friendly.</p><a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">Contact Admin ↗</a></section>
-          <section className="quote-card" aria-label="Ashu quote"><div className="quote-copy">No need to grieve over those who left—move on, meet new people, and let the past fade away.<strong>~ ASHU</strong></div><span className="quote-orbit" aria-hidden="true"/><span className="quote-shape quote-sphere"/><span className="quote-shape quote-triangle"/><span className="quote-shape quote-drop"/><span className="quote-shape quote-dot"/></section>
-          <div className="dc-bottom-logo" aria-label="Devil Chats 3D logo">DEVIL CHATS</div>
+          <section className="dc-about" id="about" data-reveal="up"><div className="eyebrow">ABOUT THE COMMUNITY</div><h2>Talk to someone.<br/>Be anyone.</h2><p>Devil Chats is an anonymous chatting space made to help people meet, talk and build new connections. Start a random conversation or create a private room for people you choose. Be respectful, protect your privacy and keep conversations friendly.</p><a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">Contact Admin ↗</a></section>
+          <section className="quote-card" aria-label="Ashu quote" data-reveal="up"><div className="quote-copy">No need to grieve over those who left—move on, meet new people, and let the past fade away.<strong>~ ASHU</strong></div><span className="quote-orbit" aria-hidden="true"/><span className="quote-shape quote-sphere"/><span className="quote-shape quote-triangle"/><span className="quote-shape quote-drop"/><span className="quote-shape quote-dot"/></section>
+          <div className="dc-bottom-logo" aria-label="Devil Chats 3D logo" data-reveal="fade">DEVIL CHATS</div>
           <footer><span>DEVIL CHATS © {new Date().getFullYear()}</span><span>Be respectful. Stay safe. Keep it human.</span></footer>
         </div>
       )}
