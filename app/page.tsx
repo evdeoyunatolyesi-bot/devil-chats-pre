@@ -81,6 +81,84 @@ function ChromeSculpture() {
   </>;
 }
 
+function SlideToStart({ onOpen }: { onOpen: () => void }) {
+  const track = useRef<HTMLDivElement>(null);
+  const knob = useRef<HTMLButtonElement>(null);
+  const st = useRef({ drag: false, off: 0, x: 0, max: 0, done: false, touched: false });
+  const timers = useRef<number[]>([]);
+  const [done, setDone] = useState(false);
+
+  const paint = (x: number, snap = false) => {
+    const k = knob.current, t = track.current;
+    if (!k || !t) return;
+    st.current.x = x;
+    k.style.transition = snap ? "transform .45s cubic-bezier(.22,1,.36,1)" : "none";
+    k.style.transform = `translate3d(${x}px,0,0)`;
+    t.style.setProperty("--p", String(st.current.max ? x / st.current.max : 0));
+  };
+  const measure = () => {
+    const k = knob.current, t = track.current;
+    if (k && t) st.current.max = Math.max(0, t.clientWidth - k.offsetWidth - 16);
+  };
+  const finish = () => {
+    if (st.current.done) return;
+    st.current.done = true;
+    measure();
+    paint(st.current.max, true);
+    setDone(true);
+    try { navigator.vibrate?.(18); } catch {}
+    timers.current.push(window.setTimeout(onOpen, 650));
+  };
+  const nudge = () => {
+    measure();
+    paint(Math.min(34, st.current.max * 0.3), true);
+    timers.current.push(window.setTimeout(() => { if (!st.current.drag && !st.current.done) paint(0, true); }, 320));
+  };
+  useEffect(() => {
+    const t = window.setTimeout(() => { if (!st.current.touched) nudge(); }, 1800);
+    timers.current.push(t);
+    return () => timers.current.forEach((id) => window.clearTimeout(id));
+  }, []);
+
+  return (
+    <div ref={track} className={`dc-slide ${done ? "is-done" : ""}`}>
+      <span className="dc-slide-fill" aria-hidden="true" />
+      <span className="dc-slide-label" aria-hidden="true"><b>Start Chatting</b><em className="dc-slide-sub">SCROLL TO OPEN ›››</em></span>
+      <span className="dc-slide-end" aria-hidden="true"><IconArrow /></span>
+      <span className="dc-slide-done" aria-hidden="true">Opening…</span>
+      <button
+        ref={knob}
+        type="button"
+        className="dc-slide-knob"
+        aria-label="Slide right to start chatting"
+        onPointerDown={(e) => {
+          if (st.current.done) return;
+          st.current.touched = true;
+          measure();
+          st.current.drag = true;
+          st.current.off = e.clientX - st.current.x;
+          e.currentTarget.setPointerCapture(e.pointerId);
+          e.currentTarget.style.cursor = "grabbing";
+        }}
+        onPointerMove={(e) => {
+          if (!st.current.drag) return;
+          paint(Math.min(st.current.max, Math.max(0, e.clientX - st.current.off)));
+        }}
+        onPointerUp={(e) => {
+          if (!st.current.drag) return;
+          st.current.drag = false;
+          e.currentTarget.style.cursor = "grab";
+          if (st.current.max && st.current.x >= st.current.max * 0.82) finish();
+          else if (st.current.x < 6) nudge();
+          else paint(0, true);
+        }}
+        onPointerCancel={() => { st.current.drag = false; if (!st.current.done) paint(0, true); }}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " " || e.key === "ArrowRight") { e.preventDefault(); finish(); } }}
+      ><IconChat /></button>
+    </div>
+  );
+}
+
 export default function Home() {
   const [userId, setUserId] = useState("");
   const [view, setView] = useState<"home" | "chat">("home");
@@ -1071,6 +1149,31 @@ export default function Home() {
           .dc-nav-links a,.dc-nav-links button{flex:1;flex-direction:column;justify-content:center;gap:3px!important;padding:8px 2px!important;border-radius:17px;line-height:1}
           .dc-nav-links a span,.dc-nav-links button span{font-size:11px!important}
         }
+
+        /* ===== Slide-to-start + small top-right 3D on phones ===== */
+        .dc-slide{--p:0;position:relative;margin-top:20px;width:min(100%,360px);height:64px;border-radius:40px;background:#050505;color:#fff;overflow:hidden;box-shadow:0 8px 20px #0002;-webkit-user-select:none;user-select:none;touch-action:pan-y;transition:box-shadow .35s}
+        .dc-slide-fill{position:absolute;inset:0;border-radius:inherit;background:linear-gradient(90deg,rgba(255,255,255,.03),rgba(255,255,255,.2));transform-origin:0 50%;transform:scaleX(var(--p));pointer-events:none}
+        .dc-slide-label{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding-left:52px;pointer-events:none;opacity:calc(1 - var(--p) * 1.5);transform:translate3d(calc(var(--p) * 26px),0,0)}
+        .dc-slide-label b{font-size:16px;font-weight:700;letter-spacing:.01em}
+        .dc-slide-sub{font-style:normal;font-size:10px;font-weight:700;letter-spacing:.2em;background:linear-gradient(90deg,rgba(255,255,255,.3) 0%,#fff 50%,rgba(255,255,255,.3) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:dc-shimmer 2.2s linear infinite}
+        @keyframes dc-shimmer{from{background-position:200% 0}to{background-position:-200% 0}}
+        .dc-slide-end{position:absolute;right:8px;top:8px;width:48px;height:48px;border-radius:50%;border:1px dashed rgba(255,255,255,.35);display:grid;place-items:center;color:rgba(255,255,255,.75);opacity:calc(.95 - var(--p) * .7);pointer-events:none}
+        .dc-slide-knob{position:absolute;left:8px;top:8px;width:48px;height:48px;border-radius:50%;border:0;padding:0;background:#fff;color:#050505;display:grid;place-items:center;cursor:grab;touch-action:none;z-index:2;box-shadow:0 4px 14px rgba(0,0,0,.4);will-change:transform}
+        .dc-slide-knob svg{transform:rotate(calc(var(--p) * -14deg))}
+        .dc-slide-knob:focus-visible{outline:2px solid #fff;outline-offset:3px}
+        .dc-slide-done{position:absolute;inset:0;display:grid;place-items:center;color:#050505;font-weight:700;letter-spacing:.04em;opacity:0;transition:opacity .3s .12s;pointer-events:none}
+        .dc-slide.is-done{box-shadow:0 0 0 8px rgba(5,5,5,.08),0 16px 44px rgba(0,0,0,.35)}
+        .dc-slide.is-done .dc-slide-fill{transform:scaleX(1);background:#fff;transition:transform .35s cubic-bezier(.22,1,.36,1),background .35s}
+        .dc-slide.is-done .dc-slide-knob{opacity:0;transition:opacity .2s}
+        .dc-slide.is-done .dc-slide-done{opacity:1}
+        @media(prefers-reduced-motion:reduce){.dc-slide-sub{animation:none;color:rgba(255,255,255,.7);-webkit-text-fill-color:currentColor}}
+        @media(max-width:700px){
+          .dc-landing-hero{position:relative}
+          .shell .dc-metal-art{position:absolute!important;top:44px;right:-6px;width:min(40vw,160px);height:min(34vw,132px);margin:0;z-index:1}
+          .dc-art-shadow{display:none}
+          .dc-hero-copy{z-index:3}
+          .dc-slide{width:100%}
+        }
       `}</style>
       <header className="topbar dc-nav" ref={navRef}>
         <nav className="dc-nav-links" aria-label="Main navigation">
@@ -1088,7 +1191,7 @@ export default function Home() {
               <div className="eyebrow">ANONYMOUS · REAL-TIME · SECURE</div>
               <h1>DEVIL<br/>CHATS</h1>
               <p>Meet strangers, make friends,<br/>or create your own private chat room.</p>
-              <button className="dc-start" onClick={() => { setView("chat"); window.scrollTo({top:0,behavior:"smooth"}); }}><span className="dc-start-ico"><IconChat /></span><span>Start Chatting</span><span className="dc-start-arrow"><IconArrow /></span></button>
+              <SlideToStart onOpen={() => { setView("chat"); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
             </div>
             <div className="dc-metal-art" ref={artRef} aria-label="Animated reflective silver 3D sculpture with floating droplets">
               <SafeBoundary><Canvas camera={{ position: [0, 0, 4.6], fov: 42 }} dpr={[1, 1.5]} frameloop={artVisible ? "always" : "never"} gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}>
