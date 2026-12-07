@@ -660,7 +660,6 @@ export default function Home() {
 
   return (
     <main className="shell">
-      <div className="dc-3d-scene" aria-hidden="true"><span className="dc-orb dc-orb-one"/><span className="dc-orb dc-orb-two"/><span className="dc-crystal dc-crystal-one"/><span className="dc-ring dc-ring-one"/><span className="dc-orb dc-orb-three"/><span className="dc-triangle dc-triangle-one"/><span className="dc-bubble dc-bubble-one"/><span className="dc-waterdrop dc-waterdrop-one"/><span className="dc-bubble dc-bubble-two"/></div>
       {(incomingOffer || callState !== "idle") && (
         <div className="dc-call-overlay" role="dialog" aria-modal="true" aria-label="Devil Chats voice call">
           <div className="dc-call-screen">
@@ -797,6 +796,77 @@ export default function Home() {
         .dc-features-static .dc-feature-card{opacity:1!important;transform:none!important}
         .dc-features-static .dc-feature-track{transform:none!important}
         @media(max-width:700px){.dc-feature-card{flex-basis:78vw;min-height:190px;padding:20px}.dc-feature-card h3{font-size:18px}}
+        /* ===== Chat page layout (monochrome) ===== */
+        .shell .name-card,.shell .chat-card,.shell .presence-card{display:flex;flex-direction:column;gap:14px;margin:0 0 18px;padding:clamp(18px,3vw,28px)!important;background:#fff!important;border:1px solid #dedede!important;border-radius:24px!important;box-shadow:0 8px 28px rgba(0,0,0,.06)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+        .shell .name-card{gap:10px}
+        .shell .name-form{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:12px}
+        .shell label{color:#111!important;font-size:12px;font-weight:800;letter-spacing:2px;white-space:nowrap}
+        .shell input,.shell .composer input{background:#fff!important;border:1px solid #cfcfcf!important;color:#080808!important;border-radius:14px!important;padding:14px 16px;box-shadow:none!important}
+        .shell input::placeholder{color:#9a9a9a!important}
+        .shell input:focus{border-color:#050505!important;box-shadow:0 0 0 3px rgba(0,0,0,.08)!important}
+        .shell button.primary,.shell .send,.shell .name-form button{background:#050505!important;color:#fff!important;border:1px solid #050505!important;border-radius:14px!important;padding:14px 22px;font-size:14px;font-weight:700;letter-spacing:.5px;white-space:nowrap;box-shadow:0 8px 20px rgba(0,0,0,.16)!important}
+        .shell button.secondary-button{background:#fff!important;color:#050505!important;border:1px solid #050505!important;box-shadow:none!important}
+        .shell .name-hint,.shell .name-status{display:block;font-size:13px;color:#666!important}
+        .shell .mode-tabs{display:inline-flex;align-self:flex-start;gap:4px;padding:5px!important;background:#f2f2f2!important;border:1px solid #dedede!important;border-radius:999px!important}
+        .shell .mode-tabs button{background:transparent;color:#555!important;border-radius:999px!important;padding:11px 22px;font-size:14px;font-weight:700;letter-spacing:.5px}
+        .shell .mode-tabs button.active{background:#050505!important;color:#fff!important;box-shadow:none!important}
+        .shell .room-intro h2{margin:0 0 6px;font-size:clamp(22px,3vw,30px);letter-spacing:-.03em;color:#050505!important}
+        .shell .room-intro p{margin:0;color:#666}
+        .shell .room-forms{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:16px}
+        .shell .room-form{display:flex;flex-direction:column;gap:10px;padding:18px!important;background:#fafafa!important;border:1px solid #e2e2e2!important;border-radius:18px!important}
+        .shell .room-form h3{margin:0 0 4px;font-size:13px;letter-spacing:2px;color:#080808!important}
+        .shell .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+        .shell .card-title{font:700 22px 'Space Grotesk',sans-serif;color:#050505!important}
+        .shell .subline{margin-top:3px;font-size:13px;color:#666!important}
+        .shell .state{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border:1px solid #d8d8d8;border-radius:999px;background:#fff;font-size:11px;font-weight:800;letter-spacing:1.5px;color:#777!important}
+        .shell .state i{display:block;width:8px;height:8px;border-radius:50%;background:#bbb}
+        .shell .state.online{color:#0f7a3d!important;border-color:#b8e0c8}
+        .shell .state.online i{background:#159447!important;box-shadow:0 0 0 4px rgba(21,148,71,.15)!important}
+        .shell .room-share{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 18px!important;background:#fafafa!important;border:1px dashed #bdbdbd!important;border-radius:16px!important}
+        .shell .room-share small{display:block;font-size:10px;letter-spacing:2px;color:#777}
+        .shell .room-share strong{font:700 26px 'Space Grotesk',sans-serif;letter-spacing:4px;color:#050505}
+        .shell .room-share p{margin:0;flex:1;min-width:200px;font-size:13px;color:#555}
+        .shell .chat-window{display:flex;flex-direction:column;height:clamp(320px,46vh,520px);overflow:hidden;background:#fafafa!important;border:1px solid #e2e2e2!important;border-radius:20px!important}
+        .shell .empty-state{margin:auto;padding:24px;text-align:center;max-width:420px}
+        .shell .orbit{width:76px;height:76px;margin:0 auto 18px;border-radius:50%;display:grid;place-items:center;background:#fff;border:2px solid #050505;box-shadow:0 0 0 8px rgba(0,0,0,.05)}
+        .shell .orbit span{font:700 30px 'Space Grotesk',sans-serif;color:#050505}
+        .shell .empty-state h2{margin:0 0 6px;font-size:clamp(20px,3vw,26px);color:#050505!important}
+        .shell .empty-state p{margin:0;font-size:14px;color:#666!important}
+        .shell .messages{flex:1;overflow-y:auto;padding:18px;display:flex;flex-direction:column;gap:10px}
+        .shell .system-note{align-self:center;text-align:center;font-size:12px;padding:8px 14px;border-radius:999px;background:#fff;border:1px solid #e2e2e2;color:#666!important}
+        .shell .message{display:flex;flex-direction:column;gap:4px;max-width:min(78%,520px);padding:10px 14px;border-radius:16px;overflow-wrap:anywhere}
+        .shell .message p{margin:0;white-space:pre-wrap;line-height:1.45;color:inherit}
+        .shell .message.mine{align-self:flex-end;background:#050505!important;color:#fff!important;border-color:#050505!important;border-bottom-right-radius:4px}
+        .shell .message.theirs{align-self:flex-start;background:#fff!important;color:#080808!important;border-bottom-left-radius:4px}
+        .shell .sender{font-size:11px;font-weight:800;letter-spacing:1px}
+        .shell .message time{align-self:flex-end;font-size:10px}
+        .shell .message.mine .sender,.shell .message.mine time{color:rgba(255,255,255,.7)!important}
+        .shell .message.theirs .sender,.shell .message.theirs time{color:#777!important}
+        .shell .message audio.voice-player{margin:4px 0 0}
+        .shell .composer{display:flex;gap:10px;padding:0;border:0}
+        .shell .composer input{flex:1}
+        .shell .voice-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+        .shell .voice-button,.shell .danger{background:#fff!important;color:#050505!important;border:1px solid #cfcfcf!important;border-radius:14px!important;padding:12px 18px;font-size:13px;font-weight:700;letter-spacing:.5px;box-shadow:none}
+        .shell .voice-button.recording{background:#e62946!important;color:#fff!important;border-color:#e62946!important}
+        .shell .call-button{background:#050505!important;color:#fff!important;border-color:#050505!important}
+        .shell .danger{color:#c4182f!important;border-color:#f0b9c1!important}
+        .shell .call-status{font-size:13px;color:#555}
+        .shell .actions{display:flex;flex-wrap:wrap;align-items:center;gap:12px}
+        .shell .status-text{margin:0;font-size:13px;color:#666!important}
+        .shell .spinner{display:inline-block;width:14px;height:14px;margin-right:8px;vertical-align:-2px;border:2px solid rgba(255,255,255,.4);border-top-color:#fff;border-radius:50%;animation:dc-spin .8s linear infinite}
+        .shell .presence-heading{display:flex;align-items:flex-end;justify-content:space-between;gap:12px}
+        .shell .presence-heading h2{margin:4px 0 0;font-size:clamp(24px,3.5vw,34px);letter-spacing:-.04em;color:#050505!important}
+        .shell .presence-total{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border:1px solid #d8d8d8;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:1.5px;color:#111}
+        .shell .presence-total i{display:block;width:8px;height:8px;border-radius:50%;background:#159447!important;box-shadow:none!important}
+        .shell .presence-caption{margin:0;font-size:13px;color:#666!important}
+        .shell .presence-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
+        .shell .presence-person{display:flex;align-items:center;gap:10px;padding:10px 12px;background:#fafafa!important;border:1px solid #e2e2e2!important;border-radius:14px!important}
+        .shell .presence-avatar{position:relative;flex:none;width:38px;height:38px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:800;background:#050505!important;color:#fff!important}
+        .shell .presence-avatar.is-online:after{content:"";position:absolute;right:-1px;bottom:-1px;width:10px;height:10px;border-radius:50%;background:#159447;border:2px solid #fff}
+        .shell .presence-name{flex:1;min-width:0;font-size:14px;font-weight:700;color:#080808!important;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .shell .presence-time{font-size:11px;color:#777!important;white-space:nowrap}
+        .shell .presence-empty{font-size:14px;color:#777}
+        @media(max-width:700px){.shell .name-form{grid-template-columns:1fr}.shell .name-form button{width:100%}.shell .room-forms{grid-template-columns:1fr}.shell .mode-tabs{display:flex;width:100%}.shell .mode-tabs button{flex:1;padding:11px 8px;font-size:12px}.shell .composer button{padding:14px 16px}.shell .message{max-width:88%}.shell .voice-button{flex:1}.shell .actions button{width:100%}.shell .presence-list{grid-template-columns:1fr}.shell .presence-heading{align-items:flex-start;flex-direction:column}}
       `}</style>
       <header className="topbar dc-nav">
         <nav className="dc-nav-links" aria-label="Main navigation">
