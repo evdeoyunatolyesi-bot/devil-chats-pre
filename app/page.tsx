@@ -710,7 +710,7 @@ export default function Home() {
         if (barRef.current) barRef.current.style.transform = `scaleY(${p})`;
         if (headRef.current && rail) headRef.current.style.transform = `translate3d(0, ${p * rail.offsetHeight}px, 0)`;
       };
-      function onScroll() { if (!raf) raf = window.requestAnimationFrame(update); }
+      const onScroll = () => { if (!raf) raf = window.requestAnimationFrame(update); };
       update();
       window.addEventListener("scroll", onScroll, { passive: true });
       window.addEventListener("resize", onScroll);
