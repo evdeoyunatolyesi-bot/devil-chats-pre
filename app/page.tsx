@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useRef, useState, Suspense } from "react";
+import { Component, FormEvent, ReactNode, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import * as THREE from "three";
@@ -20,6 +20,31 @@ const FEATURES: [string, string, string][] = [
   ["05", "Online Presence", "See people who are currently online."],
   ["06", "Custom Chat Name", "Choose a nickname to represent you in conversations."],
 ];
+
+function Svg({ children, size = 18 }: { children: ReactNode; size?: number }) {
+  return <svg className="dc-ico" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{children}</svg>;
+}
+const IconHome = () => <Svg><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></Svg>;
+const IconFeatures = () => <Svg><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></Svg>;
+const IconAbout = () => <Svg><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6v.01"/></Svg>;
+const IconMail = () => <Svg><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7.5 8 5.5 8-5.5"/></Svg>;
+const IconChat = () => <Svg size={20}><path d="M20.5 11.5c0 4-3.8 7-8.5 7-1.1 0-2.2-.2-3.2-.5L4 19.5l1.4-3.6C4.2 14.8 3.5 13.2 3.5 11.5c0-4 3.8-7 8.5-7s8.5 3 8.5 7Z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/></Svg>;
+const IconArrow = () => <Svg size={18}><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></Svg>;
+const FEATURE_ICONS: ReactNode[] = [
+  <Svg size={22} key="a"><path d="M3 3l18 18"/><path d="M10.6 6.2A9.8 9.8 0 0 1 12 6c5 0 8.5 4 9.5 6a14 14 0 0 1-2.6 3.3M6.5 7.6A14.6 14.6 0 0 0 2.5 12c1 2 4.5 6 9.5 6 1.5 0 2.8-.4 4-.9"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></Svg>,
+  <Svg size={22} key="b"><rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/></Svg>,
+  <Svg size={22} key="c"><path d="M13 2.5 5 13.5h6l-1 8 8-11h-6l1-8Z"/></Svg>,
+  <Svg size={22} key="d"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0"/><path d="M12 18v3"/></Svg>,
+  <Svg size={22} key="e"><circle cx="9" cy="8.5" r="3.2"/><path d="M3 19.5c.6-3 3-4.8 6-4.8s5.4 1.8 6 4.8"/><path d="M16 5.6a3.2 3.2 0 0 1 0 5.8"/><path d="M18 14.9c1.6.6 2.8 2 3.2 4.6"/></Svg>,
+  <Svg size={22} key="f"><path d="M4 20l1-4L16.5 4.5a2.1 2.1 0 0 1 3 3L8 19l-4 1Z"/><path d="M14.5 6.5l3 3"/></Svg>,
+];
+
+class SafeBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(err: unknown) { console.error("3D scene failed:", err); }
+  render() { return this.state.failed ? null : this.props.children; }
+}
 
 function ChromeSculpture() {
   const group = useRef<THREE.Group>(null);
@@ -95,6 +120,7 @@ export default function Home() {
   const featuresRef = useRef<HTMLElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
   const barRef = useRef<HTMLElement>(null);
+  const countRef = useRef<HTMLElement>(null);
   const [staticFeatures, setStaticFeatures] = useState(false);
   const supabase = getSupabase();
 
@@ -607,37 +633,41 @@ export default function Home() {
     window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
   }
 
-  // Features: pinned section. Scrolling pulls each card up from the bottom, one after another,
-  // and the row slides sideways so every new card joins the horizontal line.
+  // Features: vertical timeline. Each card is revealed automatically, one after another,
+  // as the page scrolls down; the rail line fills and the counter follows along.
   useEffect(() => {
     if (view !== "home") return;
     const section = featuresRef.current;
-    const track = trackRef.current;
-    if (!section || !track) return;
+    const list = trackRef.current;
+    if (!section || !list) return;
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setStaticFeatures(true); return; }
     setStaticFeatures(false);
-    const viewport = track.parentElement as HTMLElement;
-    const cards = Array.from(track.children) as HTMLElement[];
-    const gap = 16;
+    const cards = Array.from(list.querySelectorAll<HTMLElement>(".dc-feature-card"));
+    if (!cards.length) return;
     let raf = 0;
+    const clamp = (x: number) => Math.min(1, Math.max(0, x));
     const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
     const update = () => {
       raf = 0;
-      const rect = section.getBoundingClientRect();
-      const travel = Math.max(1, rect.height - window.innerHeight);
-      const p = Math.min(1, Math.max(0, -rect.top / travel));
-      const t = p * cards.length;
-      cards.forEach((card, i) => {
-        const r = Math.min(1, Math.max(0, t - i));
+      const vh = window.innerHeight;
+      const listRect = list.getBoundingClientRect();
+      const from = vh * 0.94, to = vh * 0.66;
+      let shown = 0;
+      cards.forEach((card) => {
+        const top = listRect.top + card.offsetTop; // layout position, unaffected by the reveal transform
+        const r = clamp((from - top) / (from - to));
         const e = easeOut(r);
-        card.style.opacity = String(Math.min(1, r * 2.2));
-        card.style.transform = `translate3d(0, ${(1 - e) * 115}%, 0) scale(${0.94 + 0.06 * e})`;
+        card.style.opacity = String(r);
+        card.style.transform = `translate3d(0, ${(1 - e) * 56}px, 0) scale(${0.96 + 0.04 * e})`;
+        card.style.filter = r < 1 ? `blur(${(1 - e) * 6}px)` : "none";
+        card.classList.toggle("is-on", r >= 1);
+        if (r >= 0.5) shown += 1;
       });
-      const step = cards[0].offsetWidth + gap;
-      const maxShift = Math.max(0, track.scrollWidth - viewport.clientWidth);
-      const shift = Math.min(maxShift, Math.max(0, (t + 1) * step - gap - viewport.clientWidth));
-      track.style.transform = `translate3d(${-shift}px, 0, 0)`;
-      if (barRef.current) barRef.current.style.transform = `scaleX(${p})`;
+      const last = cards[cards.length - 1];
+      const end = listRect.top + last.offsetTop + 30;
+      const p = clamp((vh * 0.8 - listRect.top) / Math.max(1, end - listRect.top));
+      if (barRef.current) barRef.current.style.transform = `scaleY(${p})`;
+      if (countRef.current) countRef.current.textContent = String(Math.max(1, shown)).padStart(2, "0");
     };
     const onScroll = () => { if (!raf) raf = window.requestAnimationFrame(update); };
     update();
@@ -779,23 +809,40 @@ export default function Home() {
         .dc-call-foot{margin-top:8px!important;color:#777!important}
         .dc-call-outline-logo{margin-top:8px!important;font-size:clamp(28px,8vw,52px)!important;line-height:1!important;color:transparent!important;-webkit-text-stroke:1px #999!important;white-space:normal!important}
         @media(max-width:480px){.dc-call-overlay{padding:12px!important}.dc-call-screen{width:calc(100vw - 28px)!important;max-height:calc(100dvh - 28px)!important;padding:22px 16px 18px!important;border-radius:24px!important}.dc-call-avatar{width:78px!important;height:78px!important}.dc-call-actions{margin-top:22px!important}}
-        /* Features: pinned, scroll-driven horizontal reveal. */
-        .dc-home-features{padding:0!important;position:relative}
-        .dc-feature-sticky{position:sticky;top:0;height:100vh;height:100dvh;display:flex;flex-direction:column;justify-content:center;overflow:hidden}
-        .dc-home-features h2{margin:10px 0 22px}
-        .dc-feature-viewport{position:relative;overflow:hidden;padding:4px 2px 8px}
-        .dc-feature-track{display:flex;gap:16px;width:max-content;will-change:transform}
-        .dc-feature-card{flex:0 0 clamp(250px,26vw,320px);min-height:210px;opacity:0;will-change:transform,opacity;border:1px solid #dedede;border-radius:22px;padding:24px;background:linear-gradient(145deg,#fff,#f7f7f7);box-shadow:0 10px 30px rgba(0,0,0,.06)}
+        /* Icons, nav and primary button */
+        .dc-ico{flex:none;display:block}
+        .dc-nav-links a,.dc-nav-links button{gap:9px!important;transition:background .2s,color .2s}
+        .dc-nav-links a:hover,.dc-nav-links button:not(.selected):hover{background:#f0f0f0}
+        .dc-nav-links .selected .dc-ico{color:#fff}
+        .dc-start{gap:10px;padding:8px 8px 8px 10px;font-size:16px;font-weight:650;letter-spacing:.01em;cursor:pointer;transition:transform .2s,box-shadow .2s}
+        .dc-start:hover{transform:translateY(-2px);box-shadow:0 12px 26px #0003}
+        .dc-start-ico,.dc-start-arrow{width:40px;height:40px;border-radius:50%;display:grid;place-items:center;flex:none}
+        .dc-start-ico{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.18)}
+        .dc-start-arrow{background:#fff;color:#050505;margin-left:6px;transition:transform .25s}
+        .dc-start:hover .dc-start-arrow{transform:translateX(3px)}
+        /* Features: vertical timeline, scroll-driven sequential reveal. */
+        .dc-home-features{padding:72px 0 90px!important;position:relative}
+        .dc-feat-layout{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:clamp(28px,6vw,84px);align-items:start}
+        .dc-feat-intro{position:sticky;top:40px}
+        .dc-feat-intro p{color:#555;line-height:1.65;max-width:380px;margin:0 0 28px}
+        .dc-feat-count{display:flex;align-items:baseline;gap:8px;font-variant-numeric:tabular-nums}
+        .dc-feat-count b{font-size:clamp(56px,8vw,96px);letter-spacing:-.06em;line-height:1;color:#050505}
+        .dc-feat-count span{color:#888;font-weight:700;font-size:15px}
+        .dc-feat-list{position:relative;display:flex;flex-direction:column;gap:clamp(70px,17vh,150px);padding:10px 0 12vh 46px}
+        .dc-feat-rail{position:absolute;left:11px;top:10px;bottom:12vh;width:2px;border-radius:2px;background:#e4e4e4;overflow:hidden}
+        .dc-feat-rail i{display:block;height:100%;background:#050505;transform-origin:top;transform:scaleY(0)}
+        .dc-feature-card{position:relative;display:flex;gap:18px;align-items:flex-start;opacity:0;will-change:transform,opacity,filter;border:1px solid #dedede;border-radius:22px;padding:24px;background:linear-gradient(145deg,#fff,#f7f7f7);box-shadow:0 10px 30px rgba(0,0,0,.06)}
+        .dc-feat-dot{position:absolute;left:-43px;top:30px;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid #cfcfcf;transition:background .3s,border-color .3s,box-shadow .3s}
+        .dc-feature-card.is-on .dc-feat-dot{background:#050505;border-color:#050505;box-shadow:0 0 0 5px rgba(0,0,0,.08)}
+        .dc-feat-icon{flex:none;width:50px;height:50px;border-radius:15px;display:grid;place-items:center;background:#050505;color:#fff}
         .dc-feature-card b{font-size:12px;letter-spacing:2px;color:#777}
-        .dc-feature-card h3{color:#080808!important;font-size:20px;margin:15px 0 8px}
+        .dc-feature-card h3{color:#080808!important;font-size:20px;margin:8px 0 8px}
         .dc-feature-card p{color:#555!important;line-height:1.65;margin:0}
-        .dc-feature-progress{height:3px;margin-top:18px;border-radius:3px;background:#e6e6e6;overflow:hidden}
-        .dc-feature-progress i{display:block;height:100%;background:#050505;transform-origin:left;transform:scaleX(0)}
-        .dc-features-static .dc-feature-sticky{position:static;height:auto;padding:55px 0}
-        .dc-features-static .dc-feature-viewport{overflow-x:auto}
-        .dc-features-static .dc-feature-card{opacity:1!important;transform:none!important}
-        .dc-features-static .dc-feature-track{transform:none!important}
-        @media(max-width:700px){.dc-feature-card{flex-basis:78vw;min-height:190px;padding:20px}.dc-feature-card h3{font-size:18px}}
+        .dc-features-static .dc-feat-intro{position:static}
+        .dc-features-static .dc-feature-card{opacity:1!important;transform:none!important;filter:none!important}
+        .dc-features-static .dc-feat-list{gap:16px}
+        .dc-features-static .dc-feat-dot{background:#050505;border-color:#050505}
+        @media(max-width:800px){.dc-feat-layout{grid-template-columns:1fr;gap:18px}.dc-feat-intro{position:static}.dc-feat-intro p{margin-bottom:12px}.dc-feat-count{display:none}.dc-feat-list{padding-left:36px;gap:clamp(48px,12vh,90px)}.dc-feat-dot{left:-35px}.dc-feature-card{padding:18px;gap:14px}.dc-feat-icon{width:44px;height:44px}.dc-feature-card h3{font-size:18px}}
         /* ===== Chat page layout (monochrome) ===== */
         .shell .name-card,.shell .chat-card,.shell .presence-card{display:flex;flex-direction:column;gap:14px;margin:0 0 18px;padding:clamp(18px,3vw,28px)!important;background:#fff!important;border:1px solid #dedede!important;border-radius:24px!important;box-shadow:0 8px 28px rgba(0,0,0,.06)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
         .shell .name-card{gap:10px}
@@ -870,10 +917,10 @@ export default function Home() {
       `}</style>
       <header className="topbar dc-nav">
         <nav className="dc-nav-links" aria-label="Main navigation">
-          <button className={view === "home" ? "selected" : ""} onClick={() => { setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}>⌂ <span>Home</span></button>
-          <a href="#features" onClick={(e) => goToSection(e, "features")}>☆ <span>Features</span></a>
-          <a href="#about" onClick={(e) => goToSection(e, "about")}>ⓘ <span>About</span></a>
-          <a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">✉ <span>Contact</span></a>
+          <button className={view === "home" ? "selected" : ""} onClick={() => { setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}><IconHome /> <span>Home</span></button>
+          <a href="#features" onClick={(e) => goToSection(e, "features")}><IconFeatures /> <span>Features</span></a>
+          <a href="#about" onClick={(e) => goToSection(e, "about")}><IconAbout /> <span>About</span></a>
+          <a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer"><IconMail /> <span>Contact</span></a>
         </nav>
       </header>
 
@@ -884,10 +931,10 @@ export default function Home() {
               <div className="eyebrow">ANONYMOUS · REAL-TIME · SECURE</div>
               <h1>DEVIL<br/>CHATS</h1>
               <p>Meet strangers, make friends,<br/>or create your own private chat room.</p>
-              <button className="dc-start" onClick={() => { setView("chat"); window.scrollTo({top:0,behavior:"smooth"}); }}>☏ <span>Start Chatting</span> <b>→</b></button>
+              <button className="dc-start" onClick={() => { setView("chat"); window.scrollTo({top:0,behavior:"smooth"}); }}><span className="dc-start-ico"><IconChat /></span><span>Start Chatting</span><span className="dc-start-arrow"><IconArrow /></span></button>
             </div>
             <div className="dc-metal-art" aria-label="Animated reflective silver 3D sculpture with floating droplets">
-              <Canvas camera={{ position: [0, 0, 4.6], fov: 42 }} dpr={[1, 1.6]} gl={{ antialias: true, alpha: true }}>
+              <SafeBoundary><Canvas camera={{ position: [0, 0, 4.6], fov: 42 }} dpr={[1, 1.6]} gl={{ antialias: true, alpha: true }}>
                 <ambientLight intensity={1.15} />
                 <directionalLight position={[4, 5, 5]} intensity={3.2} />
                 <directionalLight position={[-4, -2, 3]} intensity={2.4} />
@@ -896,7 +943,7 @@ export default function Home() {
                   <ChromeSculpture />
                   <Environment preset="studio" />
                 </Suspense>
-              </Canvas>
+              </Canvas></SafeBoundary>
               <div className="dc-art-shadow"/>
             </div>
           </section>
@@ -904,18 +951,23 @@ export default function Home() {
             className={`dc-home-features ${staticFeatures ? "dc-features-static" : ""}`}
             id="features"
             ref={featuresRef}
-            style={staticFeatures ? undefined : { height: `calc(100dvh + ${FEATURES.length * 55}vh)` }}
           >
-            <div className="dc-feature-sticky">
-              <div className="eyebrow">WHAT YOU CAN DO</div><h2>Features</h2>
-              <div className="dc-feature-viewport">
-                <div className="dc-feature-track" ref={trackRef}>
-                  {FEATURES.map(([num, title, text]) => (
-                    <article className="dc-feature-card" key={num}><b>{num}</b><h3>{title}</h3><p>{text}</p></article>
-                  ))}
-                </div>
+            <div className="dc-feat-layout">
+              <div className="dc-feat-intro">
+                <div className="eyebrow">WHAT YOU CAN DO</div><h2>Features</h2>
+                <p>Everything you need to meet people, talk freely and stay private.</p>
+                <div className="dc-feat-count" aria-hidden="true"><b ref={countRef}>01</b><span>/ {String(FEATURES.length).padStart(2, "0")}</span></div>
               </div>
-              <div className="dc-feature-progress" aria-hidden="true"><i ref={barRef} /></div>
+              <div className="dc-feat-list" ref={trackRef}>
+                <div className="dc-feat-rail" aria-hidden="true"><i ref={barRef} /></div>
+                {FEATURES.map(([num, title, text], i) => (
+                  <article className="dc-feature-card" key={num}>
+                    <span className="dc-feat-dot" aria-hidden="true" />
+                    <div className="dc-feat-icon">{FEATURE_ICONS[i]}</div>
+                    <div><b>{num}</b><h3>{title}</h3><p>{text}</p></div>
+                  </article>
+                ))}
+              </div>
             </div>
           </section>
           <section className="dc-about" id="about"><div className="eyebrow">ABOUT THE COMMUNITY</div><h2>Talk to someone.<br/>Be anyone.</h2><p>Devil Chats is an anonymous chatting space made to help people meet, talk and build new connections. Start a random conversation or create a private room for people you choose. Be respectful, protect your privacy and keep conversations friendly.</p><a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">Contact Admin ↗</a></section>
