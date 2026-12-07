@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState, Suspense } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { Canvas, useFrame } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import * as THREE from "three";
@@ -11,6 +11,15 @@ type Match = { id: string; user_a: string; user_b: string; status: string };
 type Room = { room_id: string; room_code: string; room_name: string };
 type Presence = { user_id: string; anon_name: string; last_seen: string };
 type VoiceSignal = { id: string; chat_key: string; sender_id: string; target_id: string; signal_type: string; payload: any };
+
+const FEATURES: [string, string, string][] = [
+  ["01", "Anonymous Random Chat", "Meet new people without sharing your personal identity."],
+  ["02", "Public & Private Rooms", "Find a random chat partner or create a password-protected room."],
+  ["03", "Real-time Messages", "Send messages instantly while you are connected."],
+  ["04", "Voice Messages & Calls", "Send voice messages or start a live one-to-one voice call."],
+  ["05", "Online Presence", "See people who are currently online."],
+  ["06", "Custom Chat Name", "Choose a nickname to represent you in conversations."],
+];
 
 function ChromeSculpture() {
   const group = useRef<THREE.Group>(null);
@@ -28,8 +37,8 @@ function ChromeSculpture() {
       });
     }
   });
-  const chrome = new THREE.MeshPhysicalMaterial({ color: "#d9dce2", metalness: 1, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.04 });
-  const darkChrome = new THREE.MeshPhysicalMaterial({ color: "#454851", metalness: 1, roughness: 0.16, clearcoat: 1 });
+  const chrome = useMemo(() => new THREE.MeshPhysicalMaterial({ color: "#d9dce2", metalness: 1, roughness: 0.12, clearcoat: 1, clearcoatRoughness: 0.04 }), []);
+  const darkChrome = useMemo(() => new THREE.MeshPhysicalMaterial({ color: "#454851", metalness: 1, roughness: 0.16, clearcoat: 1 }), []);
   const positions: [number, number, number][] = [[-1.45,.9,.2],[-1.1,-.8,.7],[1.45,.9,-.2],[1.55,-.65,.3],[.5,1.35,.4],[-.4,1.45,-.3],[.9,-1.25,.2],[-1.55,.05,-.3],[.15,-1.45,.5],[1.25,.1,-.7]];
   return <>
     <group ref={group} scale={0.92}>
@@ -80,6 +89,13 @@ export default function Home() {
   const [speakerOn, setSpeakerOn] = useState(true);
   const [callSeconds, setCallSeconds] = useState(0);
   const callStartedAtRef = useRef<number | null>(null);
+  const callStateRef = useRef(callState);
+  callStateRef.current = callState;
+  const pollRef = useRef<number | null>(null);
+  const featuresRef = useRef<HTMLElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const barRef = useRef<HTMLElement>(null);
+  const [staticFeatures, setStaticFeatures] = useState(false);
   const supabase = getSupabase();
 
   useEffect(() => {
@@ -97,7 +113,7 @@ export default function Home() {
     return () => { alive = false; };
   }, [supabase]);
 
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages]);
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [messages]);
 
   // Load the saved display name for this anonymous account.
   useEffect(() => {
@@ -230,7 +246,7 @@ export default function Home() {
     pc.ontrack = event => { if (remoteAudioRef.current) remoteAudioRef.current.srcObject = event.streams[0]; };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === "connected") { setCallState("connected"); if (!callStartedAtRef.current) callStartedAtRef.current = Date.now(); }
-      if (["failed", "disconnected", "closed"].includes(pc.connectionState)) closeVoiceCall();
+      if (["failed", "closed"].includes(pc.connectionState)) closeVoiceCall();
     };
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     localStreamRef.current = stream;
@@ -377,12 +393,14 @@ export default function Home() {
         const signal = payload.new as VoiceSignal;
         if (signal.chat_key !== chatKey) return;
         if (signal.signal_type === "offer") {
-          if (callState === "idle") setIncomingOffer(signal);
+          if (callStateRef.current === "idle") setIncomingOffer(signal);
         } else if (signal.signal_type === "answer" && peerRef.current) {
-          await peerRef.current.setRemoteDescription(new RTCSessionDescription(signal.payload));
-          for (const candidate of pendingIceRef.current.splice(0)) {
-            try { await peerRef.current.addIceCandidate(new RTCIceCandidate(candidate)); } catch { /* stale ICE candidate */ }
-          }
+          try {
+            await peerRef.current.setRemoteDescription(new RTCSessionDescription(signal.payload));
+            for (const candidate of pendingIceRef.current.splice(0)) {
+              try { await peerRef.current?.addIceCandidate(new RTCIceCandidate(candidate)); } catch { /* stale ICE candidate */ }
+            }
+          } catch { closeVoiceCall(); }
         } else if (signal.signal_type === "ice" && signal.payload) {
           if (peerRef.current?.remoteDescription) {
             try { await peerRef.current.addIceCandidate(new RTCIceCandidate(signal.payload)); } catch { /* stale ICE candidate */ }
@@ -392,12 +410,17 @@ export default function Home() {
         }
       }).subscribe();
     return () => { void supabase.removeChannel(channel); };
-  }, [chatKey, userId, supabase, callState]);
+  }, [chatKey, userId, supabase]);
 
-  useEffect(() => () => closeVoiceCall(), []);
+  function stopPolling() {
+    if (pollRef.current !== null) { window.clearInterval(pollRef.current); pollRef.current = null; }
+  }
+
+  useEffect(() => () => { stopPolling(); closeVoiceCall(); }, []);
 
   async function findPartner() {
     if (!userId || busy) return;
+    stopPolling();
     setBusy(true); setConnected(false); setMatch(null); setRoom(null); setMessages([]);
     setStatus("Finding someone...");
     try {
@@ -414,17 +437,19 @@ export default function Home() {
         const timer = window.setInterval(async () => {
           attempts++;
           const { data: result } = await supabase.rpc("get_my_active_match");
+          if (pollRef.current !== timer) return; // user left or restarted the search
           if (result && (result as Match).id) {
-            window.clearInterval(timer);
+            stopPolling();
             const m = result as Match;
             setMatch(m); setConnected(true); setStatus("You're connected. Say hello!");
             const { data: oldMessages } = await supabase.from("messages").select("*").eq("match_id", m.id).order("created_at");
             if (oldMessages) setMessages(oldMessages as Message[]);
             setBusy(false);
           } else if (attempts >= 60) {
-            window.clearInterval(timer); setStatus("No match yet. Try again in a moment."); setBusy(false);
+            stopPolling(); setStatus("No match yet. Try again in a moment."); setBusy(false);
           }
         }, 2000);
+        pollRef.current = timer;
         return;
       }
     } catch (e) { setStatus(e instanceof Error ? e.message : "Something went wrong."); }
@@ -553,19 +578,77 @@ export default function Home() {
     if (body.length > 1000) { setStatus("Message is too long (maximum 1000 characters)."); return; }
     setDraft("");
     const query = room
-      ? supabase.from("room_messages").insert({ room_id: room.room_id, sender_id: userId, body })
-      : supabase.from("messages").insert({ match_id: match!.id, sender_id: userId, body });
-    const { error } = await query;
-    if (error) { setDraft(body); setStatus("Message could not be sent."); }
+      ? supabase.from("room_messages").insert({ room_id: room.room_id, sender_id: userId, body }).select().single()
+      : supabase.from("messages").insert({ match_id: match!.id, sender_id: userId, body }).select().single();
+    const { data, error } = await query;
+    if (error) { setDraft(body); setStatus("Message could not be sent."); return; }
+    // Show my own message right away; realtime de-duplicates by id.
+    if (data) { const sent = data as Message; setMessages((prev) => prev.some((m) => m.id === sent.id) ? prev : [...prev, sent]); }
   }
 
   async function leaveChat() {
+    stopPolling();
+    if (recorderRef.current && recorderRef.current.state !== "inactive") {
+      recorderRef.current.onstop = null;
+      recorderRef.current.stop();
+      recorderRef.current.stream.getTracks().forEach(track => track.stop());
+      setRecording(false);
+    }
     closeVoiceCall();
     if (match) await supabase.rpc("leave_match", { p_match_id: match.id });
     setMatch(null); setRoom(null); setMessages([]); setConnected(false); setBusy(false);
     setStatus("You left the conversation.");
   }
 
+
+  function goToSection(e: { preventDefault(): void }, id: string) {
+    e.preventDefault();
+    setView("home");
+    window.setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" }), 60);
+  }
+
+  // Features: pinned section. Scrolling pulls each card up from the bottom, one after another,
+  // and the row slides sideways so every new card joins the horizontal line.
+  useEffect(() => {
+    if (view !== "home") return;
+    const section = featuresRef.current;
+    const track = trackRef.current;
+    if (!section || !track) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { setStaticFeatures(true); return; }
+    setStaticFeatures(false);
+    const viewport = track.parentElement as HTMLElement;
+    const cards = Array.from(track.children) as HTMLElement[];
+    const gap = 16;
+    let raf = 0;
+    const easeOut = (x: number) => 1 - Math.pow(1 - x, 3);
+    const update = () => {
+      raf = 0;
+      const rect = section.getBoundingClientRect();
+      const travel = Math.max(1, rect.height - window.innerHeight);
+      const p = Math.min(1, Math.max(0, -rect.top / travel));
+      const t = p * cards.length;
+      cards.forEach((card, i) => {
+        const r = Math.min(1, Math.max(0, t - i));
+        const e = easeOut(r);
+        card.style.opacity = String(Math.min(1, r * 2.2));
+        card.style.transform = `translate3d(0, ${(1 - e) * 115}%, 0) scale(${0.94 + 0.06 * e})`;
+      });
+      const step = cards[0].offsetWidth + gap;
+      const maxShift = Math.max(0, track.scrollWidth - viewport.clientWidth);
+      const shift = Math.min(maxShift, Math.max(0, (t + 1) * step - gap - viewport.clientWidth));
+      track.style.transform = `translate3d(${-shift}px, 0, 0)`;
+      if (barRef.current) barRef.current.style.transform = `scaleX(${p})`;
+    };
+    const onScroll = () => { if (!raf) raf = window.requestAnimationFrame(update); };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [view]);
 
   function relativeActive(lastSeen: string) {
     const seconds = Math.max(0, Math.floor((Date.now() - new Date(lastSeen).getTime()) / 1000));
@@ -588,7 +671,7 @@ export default function Home() {
               <div className="dc-call-state">{incomingOffer ? "INCOMING VOICE CALL" : callState === "calling" ? "RINGING…" : callState === "connected" ? `CONNECTED · ${formatCallTime(callSeconds)}` : "CONNECTING…"}</div>
               {incomingOffer ? (
                 <div className="dc-call-actions dc-incoming-actions">
-                  <button className="dc-call-btn dc-reject" onClick={() => { void sendVoiceSignal(incomingOffer.sender_id, "hangup", {}); setIncomingOffer(null); }} type="button"><b>✕</b><span>Decline</span></button>
+                  <button className="dc-call-btn dc-reject" onClick={() => { void sendVoiceSignal(incomingOffer.sender_id, "hangup", {}); pendingIceRef.current = []; setIncomingOffer(null); }} type="button"><b>✕</b><span>Decline</span></button>
                   <button className="dc-call-btn dc-accept" onClick={acceptVoiceCall} type="button"><b>☎</b><span>Accept</span></button>
                 </div>
               ) : (
@@ -671,12 +754,12 @@ export default function Home() {
         @media(max-width:600px){.dc-triangle{right:8%;width:44px;height:40px}.dc-waterdrop{left:5%;width:20px;height:27px}.quote-card{min-height:230px;padding:26px 22px;border-radius:24px}.quote-copy{width:88%;font-size:clamp(25px,7vw,36px)}.quote-orbit{right:-26%;width:240px}.topbar,.name-card,.chat-card,.presence-card{border-radius:20px!important}.name-card,.chat-card,.presence-card{padding:17px!important}}
         /* Devil Chats monochrome, responsive landing-page refresh */
         body{background:#fff!important;color:#080808!important}.shell{max-width:1180px!important;padding:18px clamp(14px,4vw,42px) 28px!important;color:#080808!important}
-        .dc-nav{display:flex!important;justify-content:space-between!important;gap:14px!important;min-height:76px!important;padding:10px 18px!important;border:1px solid #d8d8d8!important;background:rgba(255,255,255,.92)!important;border-radius:48px!important;box-shadow:0 5px 22px rgba(0,0,0,.06)!important}
+        .dc-nav{display:flex!important;justify-content:center!important;gap:14px!important;min-height:76px!important;padding:10px 18px!important;border:1px solid #d8d8d8!important;background:rgba(255,255,255,.92)!important;border-radius:48px!important;box-shadow:0 5px 22px rgba(0,0,0,.06)!important}
         .dc-nav .wordmark{position:static!important;transform:none!important;color:#050505!important;font-size:38px!important;text-shadow:none!important;margin-right:10px}
         .dc-top-logo{margin-left:auto;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;white-space:nowrap;font-family:Arial,Helvetica,sans-serif;font-size:clamp(17px,2.2vw,25px);font-weight:1000;letter-spacing:-1.2px;line-height:.9;color:#f8f8f8;-webkit-text-stroke:.55px #555;text-shadow:0 1px 0 #fff,0 2px 0 #c8c8c8,0 3px 0 #888,0 5px 0 #444,0 7px 10px #0005;transform:perspective(180px) rotateX(7deg)}.dc-top-logo small{margin-top:5px;font-size:7px;letter-spacing:3px;color:#777;-webkit-text-stroke:0;text-shadow:none;font-weight:800}
         @media(max-width:600px){.dc-top-logo{font-size:16px;letter-spacing:-.8px}.dc-top-logo small{font-size:6px;letter-spacing:2px}}.dc-nav-links{display:flex;align-items:center;justify-content:center;gap:5px;padding:5px;border:1px solid #d0d0d0;border-radius:40px;background:#fff}.dc-nav-links a,.dc-nav-links button{display:inline-flex;align-items:center;gap:8px;border:0;border-radius:30px;padding:11px 17px;background:transparent;color:#111;text-decoration:none;font-size:15px;font-weight:650;white-space:nowrap}.dc-nav-links .selected{background:#050505;color:#fff}.privacy-pill{background:#fff!important;border:1px solid #d4d4d4!important;color:#111!important;border-radius:30px!important}.privacy-pill i{background:#159447!important;box-shadow:none!important}
         .dc-home{position:relative;z-index:2}.dc-landing-hero{min-height:clamp(550px,70vw,730px);display:grid;grid-template-columns:1fr 1.1fr;align-items:center;gap:12px;padding:34px 0 45px;overflow:hidden}.dc-hero-copy{position:relative;z-index:3}.dc-hero-copy .eyebrow{color:#171717!important;font-size:12px;letter-spacing:3px;font-weight:800}.dc-hero-copy h1{font-size:clamp(76px,11vw,150px);line-height:.79;letter-spacing:-.075em;font-weight:1000;color:#050505;margin:24px 0 24px}.dc-hero-copy p{border-left:4px solid #111;padding:7px 0 7px 18px;font-size:clamp(17px,2vw,23px);line-height:1.35;color:#161616!important;font-weight:550}.dc-start{margin-top:16px;border:0;border-radius:40px;background:#050505;color:white;padding:16px 24px;display:flex;align-items:center;gap:14px;font-size:17px;font-weight:700;box-shadow:0 8px 20px #0002}.dc-start b{font-size:23px}.dc-metal-art{position:relative;min-height:470px;height:100%;display:grid;place-items:center;perspective:900px}.dc-metal-core{position:relative;width:clamp(230px,32vw,390px);height:clamp(230px,32vw,390px);border-radius:48% 52% 44% 56%;background:radial-gradient(circle at 34% 23%,#fff 0 3%,#bcbec2 8%,#303136 15%,#f8f8f8 23%,#55575d 31%,#050505 39%,#aeb0b4 47%,#17181b 58%,#f5f5f5 67%,#25262a 76%,#080808 88%);box-shadow:inset 18px 14px 28px #fff9,inset -28px -24px 38px #000c,0 38px 38px #0003;transform:rotateX(17deg) rotateY(-22deg);animation:dc-metal-hover 8s ease-in-out infinite}.dc-metal-core:before,.dc-metal-core:after{content:"";position:absolute;inset:13%;border:clamp(18px,3vw,34px) solid transparent;border-top-color:#f8f8f8;border-right-color:#34363a;border-bottom-color:#080808;border-left-color:#b9bbc0;border-radius:50%;transform:rotate(35deg);filter:drop-shadow(5px 8px 5px #0008)}.dc-metal-core:after{inset:26%;transform:rotate(125deg);border-width:clamp(14px,2.3vw,26px);border-top-color:#17181b;border-right-color:#f4f4f4;border-bottom-color:#55575d;border-left-color:#080808}.dc-metal-core i{position:absolute;display:block;width:60%;height:19%;left:20%;top:41%;border:13px solid #111;border-top-color:#fff;border-left-color:#aaa;border-radius:50%;transform:rotate(-35deg);box-shadow:0 8px 12px #0008}.dc-metal-orbit{position:absolute;width:112%;height:35%;border:8px solid transparent;border-top-color:#111;border-bottom-color:#777;border-radius:50%;transform:rotate(-24deg);z-index:2;filter:drop-shadow(0 5px 3px #0006)}.dc-metal-orbit-b{width:92%;height:48%;transform:rotate(55deg);border-width:5px;border-top-color:#aaa;border-bottom-color:#111}.dc-metal-drop{position:absolute;width:clamp(8px,1.5vw,18px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle at 28% 22%,#fff 0 8%,#aaa 18%,#101114 48%,#fff 70%,#333 100%);box-shadow:0 5px 10px #0004;animation:dc-droplet-float 7s ease-in-out infinite}.dc-drop-1{left:12%;top:25%}.dc-drop-2{left:25%;top:12%;width:10px}.dc-drop-3{right:12%;top:18%}.dc-drop-4{right:4%;top:43%;width:22px}.dc-drop-5{left:7%;bottom:22%;width:20px}.dc-drop-6{right:19%;bottom:14%}.dc-drop-7{left:39%;top:9%;width:7px}.dc-drop-8{right:28%;top:28%;width:8px}.dc-drop-9{left:20%;bottom:12%;width:9px}.dc-drop-10{right:8%;bottom:31%;width:8px}.dc-drop-11{left:34%;top:75%;width:6px}.dc-drop-12{right:37%;top:15%;width:7px}.dc-drop-13{right:24%;bottom:8%;width:12px}.dc-art-shadow{position:absolute;bottom:6%;width:75%;height:22px;border-radius:50%;background:#0002;filter:blur(13px)}@keyframes dc-metal-hover{0%,100%{transform:translateY(0) rotateX(17deg) rotateY(-22deg)}50%{transform:translateY(-16px) rotateX(22deg) rotateY(18deg)}}@keyframes dc-droplet-float{0%,100%{translate:0 0}50%{translate:7px -15px}}
-        .dc-home-features,.dc-about{padding:55px 0;border-top:1px solid #e5e5e5}.dc-home-features h2,.dc-about h2{font-size:clamp(38px,6vw,64px);letter-spacing:-.055em;margin:10px 0 26px;color:#050505}.dc-feature-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.dc-feature-grid article{border:1px solid #dedede;border-radius:22px;padding:24px;background:linear-gradient(145deg,#fff,#f7f7f7);min-height:160px}.dc-feature-grid b{font-size:12px;letter-spacing:2px;color:#777}.dc-feature-grid h3{color:#080808!important;font-size:20px;margin:15px 0 8px}.dc-feature-grid p,.dc-about p{color:#555!important;line-height:1.65}.dc-about{max-width:850px}.dc-about p{font-size:18px}.dc-about a{display:inline-block;margin-top:14px;color:#fff;background:#050505;border-radius:30px;padding:12px 20px;text-decoration:none}.quote-card{background:linear-gradient(135deg,#050505,#262626)!important;border:1px solid #555!important;box-shadow:0 18px 42px #0002!important;min-height:150px!important;padding:25px 30px!important;border-radius:22px!important}.quote-copy{color:#e5e5e5!important;font-size:clamp(16px,2.2vw,24px)!important}.quote-card strong{color:#aaa!important}.quote-orbit{border-color:#ffffff18!important}.quote-sphere,.quote-triangle,.quote-drop,.quote-dot{filter:grayscale(1)}.dc-bottom-logo{color:#111!important;-webkit-text-stroke:1px #777!important;text-shadow:0 1px 0 #fff,0 3px 0 #aaa,0 6px 0 #555,0 9px 0 #222,0 16px 22px #0004!important}.dc-chat-heading{text-align:center;padding:24px 0 18px}.dc-chat-heading button{float:left;border:1px solid #ccc;background:#fff;border-radius:30px;padding:10px 16px;color:#111}.dc-chat-heading h1{font-size:clamp(28px,5vw,48px);letter-spacing:3px;margin:0;color:#050505}.dc-chat-heading span{font-size:10px;letter-spacing:3px;color:#777}.name-status.success{color:#111!important}.dc-call-overlay{background:rgba(255,255,255,.97)!important;color:#050505!important}.dc-call-brand,.dc-call-name{color:#050505!important}.dc-call-state,.dc-call-tip{color:#333!important}.dc-call-avatar{background:linear-gradient(145deg,#fff,#ddd)!important;border:2px solid #111!important;color:#111!important;box-shadow:0 0 0 10px #00008!important}.dc-accept b,.dc-reject b,.dc-control b,.dc-control-active b{background:#050505!important;color:#fff!important;border:1px solid #555!important}.dc-call-btn{color:#111!important}.dc-call-outline-logo{-webkit-text-stroke:1.5px #999!important}.dc-metal-art,.dc-metal-art *{pointer-events:none}
+        .dc-home-features,.dc-about{padding:55px 0;border-top:1px solid #e5e5e5}.dc-home-features h2,.dc-about h2{font-size:clamp(38px,6vw,64px);letter-spacing:-.055em;margin:10px 0 26px;color:#050505}.dc-feature-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}.dc-feature-grid article{border:1px solid #dedede;border-radius:22px;padding:24px;background:linear-gradient(145deg,#fff,#f7f7f7);min-height:160px}.dc-feature-grid b{font-size:12px;letter-spacing:2px;color:#777}.dc-feature-grid h3{color:#080808!important;font-size:20px;margin:15px 0 8px}.dc-feature-grid p,.dc-about p{color:#555!important;line-height:1.65}.dc-about{max-width:850px}.dc-about p{font-size:18px}.dc-about a{display:inline-block;margin-top:14px;color:#fff;background:#050505;border-radius:30px;padding:12px 20px;text-decoration:none}.quote-card{background:linear-gradient(135deg,#050505,#262626)!important;border:1px solid #555!important;box-shadow:0 18px 42px #0002!important;min-height:150px!important;padding:25px 30px!important;border-radius:22px!important}.quote-copy{color:#e5e5e5!important;font-size:clamp(16px,2.2vw,24px)!important}.quote-card strong{color:#aaa!important}.quote-orbit{border-color:#ffffff18!important}.quote-sphere,.quote-triangle,.quote-drop,.quote-dot{filter:grayscale(1)}.dc-bottom-logo{color:#111!important;-webkit-text-stroke:1px #777!important;text-shadow:0 1px 0 #fff,0 3px 0 #aaa,0 6px 0 #555,0 9px 0 #222,0 16px 22px #0004!important}.dc-chat-heading{text-align:center;padding:24px 0 18px}.dc-chat-heading button{float:left;border:1px solid #ccc;background:#fff;border-radius:30px;padding:10px 16px;color:#111}.dc-chat-heading h1{font-size:clamp(28px,5vw,48px);letter-spacing:3px;margin:0;color:#050505}.dc-chat-heading span{font-size:10px;letter-spacing:3px;color:#777}.name-status.success{color:#111!important}.dc-call-overlay{background:rgba(255,255,255,.97)!important;color:#050505!important}.dc-call-brand,.dc-call-name{color:#050505!important}.dc-call-state,.dc-call-tip{color:#333!important}.dc-call-avatar{background:linear-gradient(145deg,#fff,#ddd)!important;border:2px solid #111!important;color:#111!important;box-shadow:0 0 0 10px #0000000a!important}.dc-accept b,.dc-reject b,.dc-control b,.dc-control-active b{background:#050505!important;color:#fff!important;border:1px solid #555!important}.dc-call-btn{color:#111!important}.dc-call-outline-logo{-webkit-text-stroke:1.5px #999!important}.dc-metal-art,.dc-metal-art *{pointer-events:none}
         .dc-metal-art canvas{width:100%!important;height:100%!important;display:block}.dc-metal-art{overflow:visible}
         @media(max-width:700px){.dc-metal-art canvas{min-height:320px}}
         @media(max-width:700px){.shell{padding:10px 12px 24px!important}.dc-nav{min-height:64px!important;padding:7px 9px!important;gap:5px!important;border-radius:24px!important}.dc-nav .wordmark{font-size:29px!important;margin:0 3px}.dc-nav-links{gap:0;padding:3px;flex:1;min-width:0}.dc-nav-links a,.dc-nav-links button{padding:9px 7px;font-size:12px;gap:4px}.dc-nav-links a span,.dc-nav-links button span{font-size:10px}.privacy-pill{font-size:0!important;padding:9px!important;min-width:30px}.privacy-pill i{width:8px;height:8px}.dc-landing-hero{grid-template-columns:1fr;min-height:unset;padding:58px 4px 22px;gap:0}.dc-hero-copy h1{font-size:clamp(68px,17vw,105px);margin:20px 0}.dc-hero-copy p{font-size:17px}.dc-metal-art{min-height:320px;margin-top:4px}.dc-metal-core{width:min(70vw,290px);height:min(70vw,290px)}.dc-metal-orbit{width:105%}.dc-home-features,.dc-about{padding:38px 0}.dc-feature-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.dc-feature-grid article{padding:16px;min-height:150px;border-radius:17px}.dc-feature-grid h3{font-size:16px}.dc-feature-grid p{font-size:13px}.dc-about p{font-size:16px}.quote-card{min-height:130px!important;padding:22px 18px!important}.quote-copy{font-size:16px!important;width:82%!important}.dc-bottom-logo{font-size:clamp(42px,11vw,78px)!important;white-space:normal!important}.dc-chat-heading{padding:20px 0}.dc-chat-heading button{float:none;display:block;margin:0 auto 14px}.dc-chat-heading h1{font-size:28px}}
@@ -697,32 +780,29 @@ export default function Home() {
         .dc-call-foot{margin-top:8px!important;color:#777!important}
         .dc-call-outline-logo{margin-top:8px!important;font-size:clamp(28px,8vw,52px)!important;line-height:1!important;color:transparent!important;-webkit-text-stroke:1px #999!important;white-space:normal!important}
         @media(max-width:480px){.dc-call-overlay{padding:12px!important}.dc-call-screen{width:calc(100vw - 28px)!important;max-height:calc(100dvh - 28px)!important;padding:22px 16px 18px!important;border-radius:24px!important}.dc-call-avatar{width:78px!important;height:78px!important}.dc-call-actions{margin-top:22px!important}}
-        /* Feature cards rise into place one after another. */
-        @keyframes dc-feature-rise {
-          0% { opacity: 0; transform: translateY(42px) scale(.975); }
-          100% { opacity: 1; transform: translateY(0) scale(1); }
-        }
-        .dc-feature-grid article {
-          opacity: 0;
-          animation: dc-feature-rise .8s cubic-bezier(.2,.75,.25,1) forwards;
-          will-change: transform, opacity;
-        }
-        .dc-feature-grid article:nth-child(1) { animation-delay: .08s; }
-        .dc-feature-grid article:nth-child(2) { animation-delay: .22s; }
-        .dc-feature-grid article:nth-child(3) { animation-delay: .36s; }
-        .dc-feature-grid article:nth-child(4) { animation-delay: .50s; }
-        .dc-feature-grid article:nth-child(5) { animation-delay: .64s; }
-        .dc-feature-grid article:nth-child(6) { animation-delay: .78s; }
-        @media (prefers-reduced-motion: reduce) {
-          .dc-feature-grid article { opacity: 1; animation: none; transform: none; }
-        }
+        /* Features: pinned, scroll-driven horizontal reveal. */
+        .dc-home-features{padding:0!important;position:relative}
+        .dc-feature-sticky{position:sticky;top:0;height:100vh;height:100dvh;display:flex;flex-direction:column;justify-content:center;overflow:hidden}
+        .dc-home-features h2{margin:10px 0 22px}
+        .dc-feature-viewport{position:relative;overflow:hidden;padding:4px 2px 8px}
+        .dc-feature-track{display:flex;gap:16px;width:max-content;will-change:transform}
+        .dc-feature-card{flex:0 0 clamp(250px,26vw,320px);min-height:210px;opacity:0;will-change:transform,opacity;border:1px solid #dedede;border-radius:22px;padding:24px;background:linear-gradient(145deg,#fff,#f7f7f7);box-shadow:0 10px 30px rgba(0,0,0,.06)}
+        .dc-feature-card b{font-size:12px;letter-spacing:2px;color:#777}
+        .dc-feature-card h3{color:#080808!important;font-size:20px;margin:15px 0 8px}
+        .dc-feature-card p{color:#555!important;line-height:1.65;margin:0}
+        .dc-feature-progress{height:3px;margin-top:18px;border-radius:3px;background:#e6e6e6;overflow:hidden}
+        .dc-feature-progress i{display:block;height:100%;background:#050505;transform-origin:left;transform:scaleX(0)}
+        .dc-features-static .dc-feature-sticky{position:static;height:auto;padding:55px 0}
+        .dc-features-static .dc-feature-viewport{overflow-x:auto}
+        .dc-features-static .dc-feature-card{opacity:1!important;transform:none!important}
+        .dc-features-static .dc-feature-track{transform:none!important}
+        @media(max-width:700px){.dc-feature-card{flex-basis:78vw;min-height:190px;padding:20px}.dc-feature-card h3{font-size:18px}}
       `}</style>
       <header className="topbar dc-nav">
-        <a className="wordmark" href="#home" onClick={(e) => { e.preventDefault(); setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}>♆</a>
         <nav className="dc-nav-links" aria-label="Main navigation">
           <button className={view === "home" ? "selected" : ""} onClick={() => { setView("home"); window.scrollTo({top:0,behavior:"smooth"}); }}>⌂ <span>Home</span></button>
-          <a href="#features" onClick={() => setView("home")}>☆ <span>Features</span></a>
-          <a href="#about" onClick={() => setView("home")}>ⓘ <span>About</span></a>
+          <a href="#features" onClick={(e) => goToSection(e, "features")}>☆ <span>Features</span></a>
+          <a href="#about" onClick={(e) => goToSection(e, "about")}>ⓘ <span>About</span></a>
           <a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">✉ <span>Contact</span></a>
         </nav>
       </header>
@@ -750,15 +830,22 @@ export default function Home() {
               <div className="dc-art-shadow"/>
             </div>
           </section>
-          <section className="dc-home-features" id="features">
-            <div className="eyebrow">WHAT YOU CAN DO</div><h2>Features</h2>
-            <div className="dc-feature-grid">
-              <article><b>01</b><h3>Anonymous Random Chat</h3><p>Meet new people without sharing your personal identity.</p></article>
-              <article><b>02</b><h3>Public & Private Rooms</h3><p>Find a random chat partner or create a password-protected room.</p></article>
-              <article><b>03</b><h3>Real-time Messages</h3><p>Send messages instantly while you are connected.</p></article>
-              <article><b>04</b><h3>Voice Messages & Calls</h3><p>Send voice messages or start a live one-to-one voice call.</p></article>
-              <article><b>05</b><h3>Online Presence</h3><p>See people who are currently online.</p></article>
-              <article><b>06</b><h3>Custom Chat Name</h3><p>Choose a nickname to represent you in conversations.</p></article>
+          <section
+            className={`dc-home-features ${staticFeatures ? "dc-features-static" : ""}`}
+            id="features"
+            ref={featuresRef}
+            style={staticFeatures ? undefined : { height: `calc(100dvh + ${FEATURES.length * 55}vh)` }}
+          >
+            <div className="dc-feature-sticky">
+              <div className="eyebrow">WHAT YOU CAN DO</div><h2>Features</h2>
+              <div className="dc-feature-viewport">
+                <div className="dc-feature-track" ref={trackRef}>
+                  {FEATURES.map(([num, title, text]) => (
+                    <article className="dc-feature-card" key={num}><b>{num}</b><h3>{title}</h3><p>{text}</p></article>
+                  ))}
+                </div>
+              </div>
+              <div className="dc-feature-progress" aria-hidden="true"><i ref={barRef} /></div>
             </div>
           </section>
           <section className="dc-about" id="about"><div className="eyebrow">ABOUT THE COMMUNITY</div><h2>Talk to someone.<br/>Be anyone.</h2><p>Devil Chats is an anonymous chatting space made to help people meet, talk and build new connections. Start a random conversation or create a private room for people you choose. Be respectful, protect your privacy and keep conversations friendly.</p><a href="https://t.me/Tivoxs" target="_blank" rel="noopener noreferrer">Contact Admin ↗</a></section>
