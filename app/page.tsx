@@ -6,6 +6,7 @@ import { Environment } from "@react-three/drei";
 import * as THREE from "three";
 import { getSupabase } from "@/lib/supabase";
 import AuthGate from "@/components/AuthGate";
+import ChatApp from "@/components/ChatApp";
 import BanScreen from "@/components/BanScreen";
 import { useAuthStatus } from "@/lib/useAuthStatus";
 
@@ -1231,114 +1232,12 @@ export default function Home() {
       )}
 
       {view === "chat" && auth.status !== "in" && (auth.status === "loading" ? <p style={{ textAlign: "center", color: "#666" }}>Loading…</p> : <AuthGate onBanned={auth.markBanned} />)}
-      {view === "chat" && auth.status === "in" && <>
-      <div className="dc-chat-heading"><button onClick={() => setView("home")}>← Home</button><h1>DEVIL CHATS</h1><span>PUBLIC & PRIVATE CHAT ROOMS</span><button onClick={() => { void supabase.auth.signOut(); setView("home"); }}>Log out</button></div>
-      <section className="name-card">
-        <form onSubmit={saveDisplayName} className="name-form">
-          <label htmlFor="display-name">YOUR CHAT NAME</label>
-          <input id="display-name" value={nameDraft} onChange={e => setNameDraft(e.target.value)} placeholder="Choose a display name" maxLength={24} />
-          <button type="submit" disabled={!userId || !nameDraft.trim()}>SAVE NAME</button>
-        </form>
-        <span className="name-hint">This name is shown to other people. You can use a nickname.</span>
-        {nameStatus && <span className={`name-status ${nameStatus === "Name saved successfully!" ? "success" : ""}`}>{nameStatus}</span>}
-      </section>
-
-      <section className="chat-card">
-        <div className="mode-tabs">
-          <button className={mode === "random" ? "active" : ""} onClick={() => { setMode("random"); leaveChat(); }}>PUBLIC ROOM</button>
-          <button className={mode === "private" ? "active" : ""} onClick={() => { setMode("private"); leaveChat(); }}>PRIVATE ROOM</button>
-        </div>
-
-        {mode === "private" && !room && (
-          <div className="room-setup">
-            <div className="room-intro"><h2>Your room. Your people.</h2><p>Create a room and share its code + password, or join a friend's room.</p></div>
-            <div className="room-forms">
-              <form onSubmit={createRoom} className="room-form">
-                <h3>CREATE A ROOM</h3>
-                <input value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="Room name" maxLength={40} required />
-                <input value={roomPassword} onChange={e => setRoomPassword(e.target.value)} placeholder="Set password (min. 4 characters)" type="password" minLength={4} required />
-                <button className="primary" disabled={busy || !userId}>CREATE PRIVATE ROOM</button>
-              </form>
-              <form onSubmit={joinRoom} className="room-form">
-                <h3>JOIN A ROOM</h3>
-                <input value={roomCode} onChange={e => setRoomCode(e.target.value)} placeholder="Enter room code" maxLength={10} required />
-                <input value={joinPassword} onChange={e => setJoinPassword(e.target.value)} placeholder="Enter room password" type="password" required />
-                <button className="primary secondary-button" disabled={busy || !userId}>JOIN WITH PASSWORD</button>
-              </form>
-            </div>
-          </div>
-        )}
-
-        <div className="card-head">
-          <div><div className="card-title">{room ? room.room_name : mode === "private" ? "Private room chat" : "Stranger chat"}</div><div className="subline">Your identity stays private to other users.</div></div>
-          <div className={`state ${connected ? "online" : ""}`}><i />{connected ? "CONNECTED" : "NOT CONNECTED"}</div>
-        </div>
-
-        {room && (
-          <div className="room-share">
-            <div><small>ROOM CODE</small><strong>{room.room_code}</strong></div>
-            <p>Share this code <b>and your room password</b> with invited people. Keep the password private.</p>
-          </div>
-        )}
-
-        <div className="chat-window">
-          {!connected ? (
-            <div className="empty-state"><div className="orbit"><span>?</span></div><h2>{mode === "private" ? "A private space for your circle." : "Someone out there is waiting."}</h2><p>{mode === "private" ? "Create a room or join one with a room code and password." : "Tap the button below to find a random chat partner."}</p></div>
-          ) : (
-            <div className="messages">
-              <div className="system-note">Stay respectful. Never share passwords, financial details, or personal information.</div>
-              {messages.map((m) => (
-                <div key={m.id} className={`message ${m.sender_id === userId ? "mine" : "theirs"}`}>
-                  <span className="sender">{m.sender_id === userId ? displayName || "YOU" : presenceList.find(p => p.user_id === m.sender_id)?.anon_name || "MEMBER"}</span>{m.body.startsWith("__VOICE__:") ? (voiceUrls[m.id] ? <audio className="voice-player" controls preload="none" src={voiceUrls[m.id]} /> : <p>Loading voice message…</p>) : <p>{m.body}</p>}
-                  <time>{new Date(m.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</time>
-                </div>
-              ))}
-              <div ref={bottomRef} />
-            </div>
-          )}
-        </div>
-
-        {connected && (
-          <>
-            <form className="composer" onSubmit={sendMessage}>
-              <input value={draft} onChange={e => setDraft(e.target.value)} placeholder="Write a message..." maxLength={1000} aria-label="Message" />
-              <button className="send" type="submit" disabled={!draft.trim()}>SEND ↗</button>
-            </form>
-            <div className="voice-toolbar">
-              <button className={recording ? "voice-button recording" : "voice-button"} onClick={recording ? stopRecording : startRecording} type="button">{recording ? "■ STOP RECORDING" : "🎙 VOICE MESSAGE"}</button>
-              {callState === "idle" && <button className="voice-button call-button" onClick={startVoiceCall} type="button">☎ LIVE VOICE CALL</button>}
-              <audio ref={remoteAudioRef} autoPlay playsInline />
-              {callState !== "idle" && <span className="call-status">{callState === "calling" ? `Calling ${callPeerName || "member"}…` : `Voice call · ${callPeerName || "connecting"}`}</span>}
-            </div>
-          </>
-        )}
-
-        <div className="actions">
-          {mode === "random" && !connected && <button className="primary" onClick={findPartner} disabled={!userId || busy}>{busy ? <><span className="spinner" /> FINDING A STRANGER</> : "START ANONYMOUS CHAT"}</button>}
-          {connected && <button className="danger" onClick={leaveChat}>LEAVE CHAT</button>}
-          <p className="status-text">{status}</p>
-        </div>
-      </section>
-
-
-      <section className="presence-card">
-        <div className="presence-heading">
-          <div><span className="eyebrow">COMMUNITY PULSE</span><h2>Who's around?</h2></div>
-          <span className="presence-total"><i /> {presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).length} ONLINE</span>
-        </div>
-        <p className="presence-caption">Anonymous visitors seen recently. Online status updates about every 30 seconds.</p>
-        <div className="presence-list">
-          {presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).length === 0 ? <span className="presence-empty">No one is online right now.</span> : presenceList.filter(p => Date.now() - new Date(p.last_seen).getTime() < 90000).map(p => {
-            const online = true;
-            return <div className="presence-person" key={p.user_id}>
-              <span className={`presence-avatar ${online ? "is-online" : ""}`}>{p.anon_name.slice(-2)}</span>
-              <span className="presence-name">{p.anon_name}</span>
-              <span className="presence-time">{relativeActive(p.last_seen)}</span>
-            </div>;
-          })}
-        </div>
-      </section>
-      </>}
+      {view === "chat" && auth.status === "in" && auth.userId && (
+        <>
+          <div className="dc-chat-heading"><button onClick={() => setView("home")}>← Home</button><h1>DEVIL CHATS</h1><button onClick={() => { void supabase.auth.signOut(); setView("home"); }}>Log out</button></div>
+          <ChatApp userId={auth.userId} />
+        </>
+      )}
 
 
     </main>
