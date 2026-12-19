@@ -5,6 +5,9 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Environment } from "@react-three/drei";
 import * as THREE from "three";
 import { getSupabase } from "@/lib/supabase";
+import AuthGate from "@/components/AuthGate";
+import BanScreen from "@/components/BanScreen";
+import { useAuthStatus } from "@/lib/useAuthStatus";
 
 type Message = { id: string; match_id?: string; room_id?: string; sender_id: string; body: string; created_at: string };
 type Match = { id: string; user_a: string; user_b: string; status: string };
@@ -208,20 +211,9 @@ export default function Home() {
   const [artVisible, setArtVisible] = useState(true);
   const supabase = getSupabase();
 
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      const { data: { session } } = await supabase.auth.getSession();
-      let id = session?.user.id;
-      if (!id) {
-        const { data, error } = await supabase.auth.signInAnonymously();
-        if (error) { setStatus("Could not start an anonymous session. Check Supabase setup."); return; }
-        id = data.user?.id;
-      }
-      if (alive && id) setUserId(id);
-    })();
-    return () => { alive = false; };
-  }, [supabase]);
+  const auth = useAuthStatus();
+  useEffect(() => { setUserId(auth.status === "in" && auth.userId ? auth.userId : ""); }, [auth.status, auth.userId]);
+  useEffect(() => { if (new URLSearchParams(window.location.search).get("login")) setView("chat"); }, []);
 
   useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [messages]);
 
@@ -837,6 +829,8 @@ export default function Home() {
     return `${Math.floor(seconds / 86400)} days ago`;
   }
 
+  if (auth.status === "banned") return <BanScreen />;
+
   return (
     <main className="shell">
       <div className="dc-progress" aria-hidden="true"><i ref={progressRef} /></div>
@@ -1236,8 +1230,9 @@ export default function Home() {
         </div>
       )}
 
-      {view === "chat" && <>
-      <div className="dc-chat-heading"><button onClick={() => setView("home")}>← Home</button><h1>DEVIL CHATS</h1><span>PUBLIC & PRIVATE CHAT ROOMS</span></div>
+      {view === "chat" && auth.status !== "in" && (auth.status === "loading" ? <p style={{ textAlign: "center", color: "#666" }}>Loading…</p> : <AuthGate onBanned={auth.markBanned} />)}
+      {view === "chat" && auth.status === "in" && <>
+      <div className="dc-chat-heading"><button onClick={() => setView("home")}>← Home</button><h1>DEVIL CHATS</h1><span>PUBLIC & PRIVATE CHAT ROOMS</span><button onClick={() => { void supabase.auth.signOut(); setView("home"); }}>Log out</button></div>
       <section className="name-card">
         <form onSubmit={saveDisplayName} className="name-form">
           <label htmlFor="display-name">YOUR CHAT NAME</label>
