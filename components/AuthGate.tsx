@@ -65,8 +65,8 @@ export default function AuthGate({ onBanned }: { onBanned: () => void }) {
     setAvail("checking");
     let live = true;
     const t = window.setTimeout(async () => {
-      const { data } = await supabase.rpc("username_available", { name: username });
-      if (live) setAvail(data === true);
+      const { data, error } = await supabase.rpc("username_available", { name: username });
+      if (live) setAvail(error ? null : data === true);
     }, 400);
     return () => { live = false; window.clearTimeout(t); };
   }, [username, tab, supabase]);
